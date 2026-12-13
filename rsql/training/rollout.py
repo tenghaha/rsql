@@ -74,6 +74,7 @@ def sample_group(
             do_sample=bool(do_sample),
             temperature=float(temperature) if do_sample else None,
             top_p=float(top_p) if do_sample else None,
+            top_k=0 if do_sample else None,
             num_return_sequences=int(group_size),
             pad_token_id=tokenizer.pad_token_id or eos_id,
             eos_token_id=eos_id,

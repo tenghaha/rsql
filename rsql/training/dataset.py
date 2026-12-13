@@ -14,7 +14,9 @@ from dataclasses import dataclass, field
 
 from ..data import bird
 from ..data.schema_build import db_schema, load_schema_artifact
+from ..linking.cache import LinkStore
 from ..linking.link import resolve_schema
+from ..llm.client import ChatClient
 from ..prompts import templates
 
 __all__ = ["TrainingExample", "build_training_examples", "build_sft_examples", "gold_completion"]
@@ -78,11 +80,19 @@ def build_training_examples(
     examples: list[TrainingExample] = []
     payload_cache: dict[str, dict] = {}
     mode = link_mode or (cfg.get("linking") or {}).get("mode") or "union"
+    if mode not in ("heuristic", "union", "llm"):
+        raise ValueError("training requires union, heuristic or llm linking")
+    if mode in ("llm", "union") and client is None:
+        client = ChatClient(cfg)
+    tag = client.model if client and client.available() else "offline"
+    stores = {}
     for index, record in enumerate(records, start=1):
         if record.split not in payload_cache:
             payload_cache[record.split] = _schema_payload(cfg, record.split)
+            stores[record.split] = LinkStore(cfg, record.split, mode, tag=tag)
         entry = db_schema(payload_cache[record.split], record.db_id)
-        ddl, link = resolve_schema(record, entry, cfg, client=client, mode=mode)
+        ddl, link = resolve_schema(record, entry, cfg, client=client, mode=mode,
+                                   store=stores[record.split])
         examples.append(
             TrainingExample(
                 record=record,
@@ -91,8 +101,12 @@ def build_training_examples(
                 db_path=bird.db_path(record.split, record.db_id, cfg),
             )
         )
+        if index % 100 == 0:
+            stores[record.split].flush()
         if index % 25 == 0:
             log(f"  prompts built: {index}/{len(records)}")
+    for store in stores.values():
+        store.flush()
     return examples
 
 

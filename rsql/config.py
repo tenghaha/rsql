@@ -1,8 +1,8 @@
 """Config loading: a base YAML + an experiment YAML, plus ``.env`` for secrets.
 
-Design (same as ``D:/JEV/exp_slot_pipeline/slotpipe/config.py``):
+Configuration rules:
 
-* every experiment file is a shallow override of ``configs/base.yaml``;
+* every experiment file is a recursive override of ``configs/base.yaml``;
 * ``paths.bird_root`` etc. may be absolute, and split file paths use ``{bird_root}``;
 * secrets never live in YAML -- only env-var *names* do, resolved at call time.
 """
@@ -82,6 +82,9 @@ def load_config(path: str | None = None, overrides: dict | None = None) -> dict:
         cfg = _deep_merge(cfg, overrides)
     cfg["_config_path"] = os.path.abspath(path) if path else None
     load_env()
+    for env, key in (("BIRD_ROOT", "paths.bird_root"), ("MODEL_PATH", "model.path")):
+        if os.getenv(env) and get_dotted(overrides or {}, key) is None:
+            set_dotted(cfg, key, os.environ[env])
     _resolve_paths(cfg)
     return cfg
 

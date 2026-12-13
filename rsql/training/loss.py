@@ -1,16 +1,12 @@
 """Token log-probabilities and the GRPO objective terms.
 
-Why not just use ``model(...).logits``? For Qwen2.5-Coder-3B the vocabulary is 151,936 and a
-1200-token sequence would materialise a 1200x151936 fp32 tensor (~0.73 GB) before
-``log_softmax`` adds its own output -- impossible next to a 4-bit model on a 5 GB budget. So
-the LM head is applied in sequence chunks under ``torch.utils.checkpoint``: memory stays
-O(chunk), and only the per-token log-probability vector (a few kB) survives.
+Chunking the LM head bounds peak logits memory for long SQL prompts.
 
 The GRPO terms follow DeepSeekMath / the paper's Eq. (1):
 
     ratio_t = exp(log pi_theta - log pi_old)
     L_surr  = -min(ratio*A, clip(ratio, 1-eps, 1+eps)*A)
-    KL      = exp(log_r) - log_r - 1,  log_r = log pi_theta - log pi_ref      (k3, >= 0)
+    KL      = exp(log_r) - log_r - 1,  log_r = log pi_ref - log pi_theta      (k3, >= 0)
 """
 
 from __future__ import annotations
@@ -103,7 +99,7 @@ def grpo_terms(
         "ratio": ratio.detach(),
     }
     if ref_logp is not None and beta:
-        log_r = logp - ref_logp
+        log_r = ref_logp - logp
         kl = torch.exp(log_r) - log_r - 1.0
         out["kl_sum"] = (kl * mask).sum()
     return out

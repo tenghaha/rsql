@@ -7,7 +7,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from _common import base_parser, load, log  # noqa: E402
+from _common import run_limit, base_parser, load, log  # noqa: E402
 from rsql.evaluation.ex import load_predictions, write_details  # noqa: E402
 from rsql.evaluation.metrics import evaluate_and_aggregate  # noqa: E402
 from rsql.evaluation.report import render_error_cases, render_report, write_report  # noqa: E402
@@ -23,8 +23,7 @@ def main() -> int:
     cfg = load(args)
 
     predictions = load_predictions(args.records)
-    if args.limit is not None:
-        predictions = predictions[: args.limit]
+    predictions = predictions[:run_limit(args, cfg)]
     if not predictions:
         log("!! no predictions found")
         return 2
@@ -36,10 +35,9 @@ def main() -> int:
 
     notes = [
         f"EX 口径：`{(cfg.get('executor') or {}).get('mode', 'multiset')}`"
-        "（multiset = 论文的 exact row match；set = BIRD 官方榜单口径）",
-        f"Schema linking：`{predictions[0].get('link_mode')}`；"
-        "`gold` 对应论文的 filtered-schema EX",
-        "本机为限量验证，数字不可与论文表 2 直接比较",
+        "（multiset = 本项目默认，保留重复行；set = BIRD 官方榜单口径）",
+        f"Schema linking：`{predictions[0].get('link_mode')}`",
+        "比较 EX 前请核对样本、模型、链接方式和执行口径",
     ]
     text = render_report(result, title=f"评测报告 · {args.split}", source=os.path.abspath(args.records),
                          notes=notes)

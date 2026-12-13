@@ -1,79 +1,35 @@
-# 07 · 环境（本机实测）
+# Linux 服务器准备
 
-## 1. 结论
+目标机器有 4 张 A100 40 GB。当前实现每个进程占用一张卡，建议先选择空闲卡完成两题验证。第二张卡可用于独立实验，不会自动加速同一次训练。
 
-| 组件 | 版本 | 备注 |
-|---|---|---|
-| conda env | `rsql` | 从 `torch121` **整目录复制**而来（理由见 §3） |
-| python | 3.10.19 | |
-| GPU | RTX 4070 Laptop，8.19 GB，capability (8,9) | 桌面占用 2.9–4.8 GB，**空闲常只有 3–5 GB** |
-| torch | 2.5.1 + cu121 | `torch.cuda.is_available()=True` |
-| transformers | 4.57.3 | Qwen2.5 支持 |
-| peft | 0.21.3 | LoRA |
-| bitsandbytes | 0.48.2 | Windows wheel，4bit NF4 |
-| accelerate | 1.12.0 | `device_map` 加载 |
-| sqlglot | 28.10.1 | 解析/方言/scope 遍历 |
-| tokenizers / safetensors / numpy / hub | 0.22.1 / 0.7.0 / 2.0.1 / 0.36.0 | |
-| pytest | 9.2.0 | |
+## 部署源码
 
-模型（ModelScope 下载，已验证 `MANIFEST.json completed`）：
+将部署包上传到指定主机，在新目录解压。包内没有数据、模型、密钥或旧缓存。以下示例假定安装了 Conda，并已有名为 `rsql` 的 Linux 环境，内含 Python 3.11 和支持 CUDA 的 PyTorch 2.5.1 及其依赖。不要将 Windows 环境复制到 Linux。
 
-| 模型 | 体积 | 文件数 |
-|---|---|---|
-| Qwen2.5-Coder-3B-Instruct | 6.18 GB | 12 |
-| Qwen2.5-Coder-1.5B-Instruct | 3.10 GB | 10 |
-
-## 2. 网络实测（决定了技术栈）
-
-| 源 | 实测 | 结论 |
-|---|---|---|
-| `huggingface.co` | 不可达 | 不能用官方 hub |
-| `hf-mirror.com` | 186 KB/s（7 MB 文件 37 s） | 6 GB 权重需 ~9 小时，弃用 |
-| `download.pytorch.org`（cu128 wheel） | 372 KB/s | 3 GB 重新装 torch 需数小时，弃用 |
-| `mirrors.aliyun.com/pytorch-wheels` | 82 KB/s | 同上，弃用 |
-| `mirrors.aliyun.com/pypi`（pip 默认源） | 快 | 用它装小包 |
-| `pypi.org` | 可达 | |
-| `www.modelscope.cn`（模型） | **3.5–7 MB/s** | 用它下权重 |
-| DeepSeek（`.env` 的 OpenAI 兼容端点） | 可达 | schema linking / judge / STaR 教师 |
-
-## 3. 为什么不用 `conda create --clone`
-
-第一次 `conda create -n rsql --clone torch121` 大约 8 分钟就完成；但随后一次
-`pip install peft bitsandbytes` 把 **CUDA 版 torch 换成了 PyPI 的 CPU 版 torch 2.14.1**
-（`cuda False`），环境报废。重建时 `--clone` 变得极慢（实测 ~0.1 GB/min，8.5 GB 要一个多小时），
-所以改用：
-
-```bat
-robocopy %USERPROFILE%\.conda\envs\torch121 %USERPROFILE%\.conda\envs\rsql /MIR /MT:16
-rsql\python.exe -m pip install --no-deps peft==0.21.3 bitsandbytes==0.48.2 pytest==9.2.0 sqlglot==28.10.1
-rsql\python.exe -m pip install pluggy iniconfig psutil tomli
+```bash
+mkdir reasoning_sql && cd reasoning_sql
+tar -xzf ../reasoning_sql-a100.tar.gz
+conda run -n rsql python -c "import torch; print(torch.__version__, torch.version.cuda); assert torch.cuda.is_available()"
+conda run -n rsql python -m pip install --no-deps -r requirements.txt
+conda run -n rsql python -m pip check
 ```
 
-两条纪律：
+安装前先确认 torch 版本与清单一致，防止替换 CUDA 构建。若缺少第三方依赖，按 pip check 的结果逐项用 `--no-deps` 补齐。依赖版本以开发环境为依据，尚未在目标服务器验证。
 
-1. **复制而不是重装 torch**：CUDA 版 torch 在弱网下装不回来。
-2. **`--no-deps` 装新包**：`bitsandbytes` 的新版本会要求更高 torch，pip 会顺手把 torch 升级成
-   CPU 版，这是踩过的坑（`requirements.txt` 因此固定 `bitsandbytes==0.48.2`）。
+## 路径和设备
 
-另外从环境里移除了 `torchvision 0.20.1`：它与 torch 2.5.1 不匹配
-（`operator torchvision::nms does not exist`），会让 `transformers` 的 vision 探测直接抛错。
-本项目只做文本，不需要它。
-
-## 4. 其它环境细节
-
-- **TensorFlow 探测**：`torch121` 里装了 TF/Flax，`transformers` 导入时会探测并拖慢启动。
-  `rsql/__init__.py` 在导入前设 `USE_TF=0 / USE_FLAX=0`，torch-only。
-- **Windows 执行策略**：本机 PowerShell 拒绝未签名 `.ps1`（`AllSigned`），因此入口脚本都是
-  `.cmd`（`scripts/prepare_env.cmd`、`scripts/smoke_all.cmd`），内部调用 `python`，不改机器策略。
-- **控制台编码**：脚本输出是 UTF-8。若在中文控制台看到乱码，先 `chcp 65001`。
-- **`.env`**：从 `D:\JEV\.env` 复制而来，只有 `OPENAI_API_KEY / OPENAI_API_BASE / OPENAI_API_MODEL`
-  三项被读取（外加参考项目的 `JEV_*`，本仓库不用）。`.env` 已进 `.gitignore`。
-
-## 5. 一键自检
-
-```bat
-conda run -n rsql python scripts\check_env.py
+```bash
+export BIRD_ROOT=/data/BIRD
+export MODEL_PATH=/data/models/Qwen2.5-Coder-3B-Instruct
+nvidia-smi
+CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=2 conda run -n rsql python scripts/check_env.py
+conda run -n rsql python -m pytest -m "not gpu and not net"
 ```
 
-输出块：packages / gpu（显存与 capability）/ BIRD 数据路径 / 模型权重（体积 + MANIFEST 完整性）/
-密钥变量名（只打印名字，不打印值）。退出码 0 表示"包 + 数据"就绪。
+将示例路径换成实际挂载目录。模型目录需含配置、分词器与完整 safetensors 权重，自检只初查配置和权重文件。环境变量也可写入项目根目录的私有 `.env`。优先级从高到低为命令行 `--set`、环境变量、`.env`、实验 YAML、base.yaml。
+
+直接使用物理卡时，训练和推理命令传 `--gpu 2`，进程内部会显示为 cuda:0。如果集群调度器已分配设备，直接使用训练和推理入口并省略 `--gpu`，保留调度器的可见卡设置。不要对单进程入口使用 torchrun。
+
+正式训练及 LLM 链接需要 `OPENAI_API_KEY`、`OPENAI_API_BASE`、`OPENAI_API_MODEL`。仅通过环境变量或权限为 600 的 `.env` 配置。服务需要兼容 chat/completions。链接会发送问题和数据库描述，评审会发送参考 SQL 和候选 SQL，运行前确认数据授权、服务地址与费用。
+
+旧版 Windows 验证使用从 torch121 整目录复制的 rsql 环境，因自动依赖解析曾替换 CUDA torch，项目保留安装时指定 `--no-deps` 的约束。

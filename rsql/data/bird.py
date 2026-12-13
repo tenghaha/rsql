@@ -126,7 +126,7 @@ def guard_full(limit: int | None, allow_full: bool, what: str = "run") -> None:
     if limit is None or limit <= 0:
         raise SystemExit(
             f"refusing to {what} without a limit: pass --limit N "
-            "(full runs need 8xH100 and are out of scope here) or --allow-full"
+            "or --allow-full"
         )
     if limit > _MAX_UNGUARDED:
         raise SystemExit(

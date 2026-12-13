@@ -57,7 +57,7 @@ def main() -> int:
     log(f"backend={generator.name} link_mode={inference_cfg.get('link_mode') or (cfg.get('linking') or {}).get('mode')}")
     summary = run_inference(cfg, records, run_dir, generator=generator, evaluator=evaluator, log=log)
     log(f"done: {summary}")
-    return 0
+    return 1 if summary["errors"] else 0
 
 
 if __name__ == "__main__":

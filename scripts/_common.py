@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import random
 import sys
@@ -19,6 +20,8 @@ __all__ = ["base_parser", "load", "records_for", "new_run_dir", "seed_everything
 
 def base_parser(description: str) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=description)
+    parser.add_argument("--train-filter", help="complete train_filter.jsonl from filter_train.py")
+    parser.add_argument("--gpu", type=int, choices=range(4), help="single physical GPU index")
     parser.add_argument("--config", default=None, help="experiment YAML (default: configs/base.yaml)")
     parser.add_argument("--split", default="dev", choices=["dev", "minidev", "train"])
     parser.add_argument("--limit", type=int, default=None, help="max questions (required unless --allow-full)")
@@ -26,7 +29,7 @@ def base_parser(description: str) -> argparse.ArgumentParser:
     parser.add_argument("--db", default=None, help="restrict to one database id")
     parser.add_argument("--difficulty", default=None, help="simple | moderate | challenging")
     parser.add_argument("--allow-full", action="store_true",
-                        help="lift the run-size gate (full runs need 8xH100; do not use here)")
+                        help="allow full split when --limit is omitted")
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--tag", default="", help="suffix for the run directory name")
     parser.add_argument("--out", default=None, help="explicit output directory")
@@ -74,6 +77,9 @@ def _literal(value: str):
 
 
 def load(args) -> dict:
+    if args.gpu is not None:
+        os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
+        os.environ["CUDA_VISIBLE_DEVICES"] = str(args.gpu)
     overrides = _parse_overrides(getattr(args, "set", []) or [])
     if getattr(args, "link_mode", None):
         set_dotted(overrides, "linking.mode", args.link_mode)
@@ -82,17 +88,45 @@ def load(args) -> dict:
     if getattr(args, "seed", None) is not None:
         set_dotted(overrides, "run.seed", args.seed)
     cfg = load_config(args.config, overrides=overrides)
+    cfg["run"]["gpu"] = os.environ.get("CUDA_VISIBLE_DEVICES")
     if getattr(args, "allow_full", False):
         cfg.setdefault("run", {})["allow_full"] = True
     return cfg
 
 
+def run_limit(args, cfg):
+    limit = args.limit
+    if limit is None and not args.allow_full:
+        limit = int(cfg["run"]["limit"])
+    if limit is not None and limit <= 0:
+        raise SystemExit("--limit must be positive")
+    bird.guard_full(limit, args.allow_full)
+    return limit
+
+
+def filtered_train(records, path):
+    decisions = {}
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            row = json.loads(line)
+            key = row["qid"], row["db_id"]
+            votes = row["verdicts"]
+            if (key in decisions or len(votes) != 2 or not all(type(v) is bool for v in votes)
+                    or row["keep"] is not any(votes)):
+                raise ValueError(f"invalid or duplicate verdict for {key}")
+            decisions[key] = row["keep"]
+    if set(decisions) != {(r.qid, r.db_id) for r in records}:
+        raise ValueError("filter must cover exactly the entire train split")
+    return [r for r in records if decisions[r.qid, r.db_id]]
+
+
 def records_for(args, cfg: dict):
     all_records = bird.load_questions(args.split, cfg)
-    limit = args.limit
-    if limit is None:
-        limit = int((cfg.get("run") or {}).get("limit", 5))
-    bird.guard_full(limit, bool(getattr(args, "allow_full", False)), what="load")
+    if args.train_filter:
+        if args.split != "train":
+            raise SystemExit("--train-filter requires --split train")
+        all_records = filtered_train(all_records, args.train_filter)
+    limit = run_limit(args, cfg)
     return bird.select_records(all_records, limit=limit, offset=args.offset,
                                db_id=args.db, difficulty=args.difficulty)
 

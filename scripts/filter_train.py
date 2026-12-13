@@ -39,29 +39,27 @@ condition, wrong aggregation, or it cannot answer the question at all).
 [Gold SQL]
 {GOLD_SQL}
 
-Respond with JSON only: {{"correct": true, "reason": "..."}}"""
+Respond with JSON only: {"correct": true, "reason": "..."}"""
 
 
 def main() -> int:
     parser = base_parser(__doc__)
     parser.add_argument("--models", default=None,
-                        help="comma separated model names, default: OPENAI_API_MODEL twice")
+                        help="comma separated model names, two distinct reviewers")
     parser.add_argument("--max-calls", type=int, default=100,
                         help="hard cap on API calls for this invocation")
+    parser.set_defaults(split="train")
     args = parser.parse_args()
+    if args.split != "train":
+        parser.error("filtering requires train")
     cfg = load(args)
 
     from rsql.data.schema_build import db_schema, load_schema_artifact
-    from rsql.linking.link import resolve_schema
+    from rsql.data.ddl import render_ddl
 
     models = [m.strip() for m in (args.models or "").split(",") if m.strip()]
-    if not models:
-        primary = ChatClient(cfg)
-        if not primary.available():
-            log(f"!! {primary.missing()}")
-            return 2
-        models = [primary.model, primary.model]
-
+    if len(set(models)) != 2 or len(models) != 2:
+        parser.error("--models requires two distinct model names")
     clients = []
     for name in models:
         client = ChatClient(cfg)
@@ -74,24 +72,26 @@ def main() -> int:
         log("!! no schema artefact; run scripts/build_schema.py --split train")
         return 2
 
-    out_path = os.path.join(cfg["paths"]["artifacts"], "train_filter.jsonl")
-    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    if args.max_calls < 2 * len(records):
+        parser.error("insufficient --max-calls for two reviews per question")
+    out_path = args.out or os.path.join(cfg["paths"]["artifacts"], "train_filter.jsonl")
+    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     calls = 0
     kept = dropped = 0
-    with open(out_path, "w", encoding="utf-8") as fh:
+    with open(out_path, "x", encoding="utf-8") as fh:
         for record in records:
             entry = db_schema(payload, record.db_id)
-            ddl, _ = resolve_schema(record, entry, cfg, mode="union")
+            ddl = render_ddl(entry)
             prompt = PROMPT.replace("{DATABASE_SCHEMA}", ddl).replace("{QUESTION}", record.question) \
                 .replace("{HINT}", record.hint or "").replace("{GOLD_SQL}", record.gold_sql)
             verdicts = []
             for client in clients:
-                if calls >= args.max_calls:
-                    break
                 result = client.chat(prompt=prompt, temperature=0.0, max_tokens=200)
                 calls += 1
                 parsed = extract_json(result.content or "")
-                verdicts.append(bool(parsed.get("correct", True)) if isinstance(parsed, dict) else True)
+                if not result.ok or not isinstance(parsed, dict) or type(parsed.get("correct")) is not bool:
+                    raise RuntimeError(f"invalid review for qid={record.qid}")
+                verdicts.append(parsed["correct"])
             keep = any(verdicts) if verdicts else True
             kept += int(keep)
             dropped += int(not keep)
@@ -99,8 +99,6 @@ def main() -> int:
                                  "verdicts": verdicts, "keep": keep}, ensure_ascii=False) + "\n")
             log(f"  qid={record.qid} verdicts={verdicts} keep={keep}")
     log(f"kept {kept}, dropped {dropped}, api calls {calls} -> {out_path}")
-    if calls >= args.max_calls:
-        log("!! stopped at --max-calls; results are partial")
     return 0
 
 

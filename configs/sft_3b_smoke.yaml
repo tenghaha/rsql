@@ -1,9 +1,9 @@
 # Smoke-scale SFT baseline.
 model:
-  load_in_4bit: true
   max_prompt_tokens: 900
 
 sft:
+  grad_accum: 1
   epochs: 1
   max_length: 1024
   logits_chunk: 128

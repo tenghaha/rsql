@@ -71,6 +71,8 @@ def run_inference(cfg: dict, records, out_dir: str, generator=None, evaluator=No
     self_correct = bool(inference_cfg.get("self_correct", False))
     rounds = max(1, int(inference_cfg.get("self_correct_rounds", 1)))
     link_mode = inference_cfg.get("link_mode") or (cfg.get("linking") or {}).get("mode")
+    if link_mode not in ("llm", "heuristic"):
+        raise ValueError("inference requires llm or heuristic linking")
     timeout = float((cfg.get("executor") or {}).get("timeout_seconds", 15))
     log_rewards = bool(inference_cfg.get("log_rewards", True))
 

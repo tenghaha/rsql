@@ -54,7 +54,7 @@ class SFTTrainer:
     def _build_scheduler(self):
         from transformers import get_cosine_schedule_with_warmup, get_constant_schedule_with_warmup
 
-        warmup = max(1, int(round(self._total_steps() * float(self.sft_cfg.get("warmup_ratio", 0.03)))))
+        warmup = round(self._total_steps() * float(self.sft_cfg.get("warmup_ratio", 0.03)))
         if str(self.sft_cfg.get("scheduler", "cosine")).lower() == "cosine":
             return get_cosine_schedule_with_warmup(self.optimizer, warmup, self._total_steps())
         return get_constant_schedule_with_warmup(self.optimizer, warmup)
@@ -68,7 +68,8 @@ class SFTTrainer:
         if self.tokenizer.eos_token_id is not None:
             completion_ids = completion_ids + [self.tokenizer.eos_token_id]
         max_length = int(self.sft_cfg.get("max_length", 2048))
-        room = max(16, max_length - len(prompt_ids))
+        prompt_ids = prompt_ids[-(max_length - 16):]
+        room = max_length - len(prompt_ids)
         completion_ids = completion_ids[:room]
         return prompt_ids + completion_ids, len(prompt_ids)
 
@@ -93,7 +94,7 @@ class SFTTrainer:
         for epoch in range(epochs):
             order = list(range(len(self.examples)))
             random.Random(seed + epoch).shuffle(order)
-            for index in order:
+            for pos, index in enumerate(order):
                 item = self.examples[index]
                 ids, prompt_len = self._encode(item["prompt"], item["completion"])
                 if len(ids) <= prompt_len:
@@ -104,10 +105,13 @@ class SFTTrainer:
                 logp = completion_logprobs(self.model, input_ids, attention, prompt_len,
                                            chunk=chunk, use_checkpoint=True)
                 loss = -logp.mean()
-                (loss / accum).backward()
+                loss.backward()
                 pending += 1
                 self.stats["examples_seen"] += 1
-                if pending >= accum:
+                if pending >= accum or (epoch == epochs - 1 and pos == len(order) - 1):
+                    for param in self.model.parameters():
+                        if param.grad is not None:
+                            param.grad.div_(pending)
                     torch.nn.utils.clip_grad_norm_(
                         [p for p in self.model.parameters() if p.requires_grad], grad_clip)
                     self.optimizer.step()

@@ -2,7 +2,7 @@
 
 ``--limit N`` here means "the databases used by the first N questions of the split", which is
 what a smoke run actually needs; a partial build **merges** into the existing artefact, so a
-2-database smoke can never shrink a full 11-database build. Without ``--limit`` the artefact is
+2-database smoke can never shrink a full 11-database build. With ``--allow-full`` and no limit the artefact is
 rebuilt from scratch.
 """
 
@@ -13,7 +13,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from _common import base_parser, load, log  # noqa: E402
+from _common import run_limit, base_parser, load, log  # noqa: E402
 from rsql.data import bird  # noqa: E402
 from rsql.data.schema_build import (  # noqa: E402
     build_split_schema,
@@ -27,6 +27,7 @@ def main() -> int:
     args = parser.parse_args()
     cfg = load(args)
 
+    args.limit = run_limit(args, cfg)
     partial = bool(args.db or args.limit)
     db_ids: list[str] | None = None
     if args.db:
@@ -34,11 +35,9 @@ def main() -> int:
     elif args.limit:
         questions = bird.load_questions(args.split, cfg)
         seen: list[str] = []
-        for record in questions:
+        for record in questions[:args.limit]:
             if record.db_id not in seen:
                 seen.append(record.db_id)
-            if len(seen) >= args.limit:
-                break
         db_ids = seen
         log(f"limiting to the {len(db_ids)} databases needed by the first {args.limit} questions")
 

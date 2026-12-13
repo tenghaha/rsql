@@ -8,7 +8,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from _common import base_parser, load, log, new_run_dir, seed_everything, write_run_meta  # noqa: E402
+from _common import run_limit, base_parser, load, log, new_run_dir, seed_everything, write_run_meta  # noqa: E402
 from rsql.training.sft import SFTTrainer  # noqa: E402
 
 
@@ -30,8 +30,7 @@ def main() -> int:
     cfg = load(args)
 
     examples = _load_jsonl(args.data)
-    if args.limit:
-        examples = examples[: args.limit]
+    examples = examples[:run_limit(args, cfg)]
     if not examples:
         log("!! empty dataset")
         return 2

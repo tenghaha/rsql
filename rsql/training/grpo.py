@@ -1,22 +1,4 @@
-"""GRPO trainer -- a direct implementation of the paper's Algorithm 1.
-
-Per training step, for one question:
-
-1. sample ``G`` completions from the current policy (``pi_theta``);
-2. score each with the composite reward (exec, judge, syntax, schema, ngram, format);
-3. ``A_i = r_i - mean(r)``  (the paper centres, it does not divide by the standard deviation);
-4. one policy update on ``min(ratio*A, clip(ratio)*A) - beta*KL(pi_theta || pi_ref)``.
-
-Two implementation choices are worth knowing about:
-
-* **Per-completion backward.** Completions are pushed through the model one at a time and
-  their gradients accumulate. This makes peak memory independent of ``G``, which is the only
-  way ``G=6`` fits next to a 4-bit 3B model on a 5 GB budget. When ``num_iterations == 1``
-  the ratio is 1 by construction, so the detached log-probability of the same forward *is*
-  ``log pi_old`` -- no extra forward pass is needed (``grpo.reuse_old_logps``).
-* **Reference policy = the same weights with the LoRA adapter disabled.** No second model in
-  memory.
-"""
+"""Single-update GRPO with one prompt per microbatch and a frozen LoRA base."""
 
 from __future__ import annotations
 
@@ -90,7 +72,7 @@ class GRPOTrainer:
         from transformers import get_constant_schedule_with_warmup
 
         warmup_ratio = float(self.grp_cfg.get("warmup_ratio", 0.001))
-        warmup_steps = max(1, int(round(self._total_steps() * warmup_ratio)))
+        warmup_steps = round(self._total_steps() * warmup_ratio)
         return get_constant_schedule_with_warmup(self.optimizer, num_warmup_steps=warmup_steps)
 
     # -- one update ----------------------------------------------------------
@@ -99,7 +81,7 @@ class GRPOTrainer:
         epsilon = float(cfg.get("epsilon", 0.2))
         beta = float(cfg.get("beta", 0.04))
         device = modeling.device_of(self.model)
-        loss_norm = str(cfg.get("loss_norm", "group_tokens"))
+        loss_norm = str(cfg.get("loss_norm", "completion_mean"))
         reuse_old = bool(cfg.get("reuse_old_logps", True))
         chunk = int(cfg.get("logits_chunk", 256))
         grad_ckpt = bool(cfg.get("gradient_checkpointing", True))
@@ -109,7 +91,8 @@ class GRPOTrainer:
         if not active:
             return {"loss": 0.0, "tokens": 0}
         group_tokens = sum(r.n_tokens for r in active)
-        mean_tokens = group_tokens / len(active)
+        if loss_norm not in ("completion_mean", "group_tokens"):
+            raise ValueError(loss_norm)
 
         total_loss = 0.0
         n_done = 0
@@ -136,7 +119,7 @@ class GRPOTrainer:
 
             terms = grpo_terms(logp, old_logp, ref_logp, advantage, mask,
                                epsilon=epsilon, beta=beta)
-            scale = 1.0 / group_tokens if loss_norm == "group_tokens" else 1.0 / (len(active) * mean_tokens)
+            scale = 1.0 / group_tokens if loss_norm == "group_tokens" else 1.0 / (len(active) * rollout.n_tokens)
             loss = -(terms["surrogate_sum"]) * scale
             if terms["kl_sum"] is not None:
                 loss = loss + beta * terms["kl_sum"] * scale
@@ -172,10 +155,13 @@ class GRPOTrainer:
         grad_clip = float(self.grp_cfg.get("max_grad_norm", 1.0))
         start = time.perf_counter()
 
+        accum = max(1, int(self.grp_cfg.get("grad_accum", 1)))
+        pending = 0
+        self.optimizer.zero_grad(set_to_none=True)
         for epoch in range(epochs):
             order = list(range(len(self.examples)))
             random.Random(seed + epoch).shuffle(order)
-            for index in order:
+            for pos, index in enumerate(order):
                 example = self.examples[index]
                 prompt_text = modeling.build_prompt_text(self.tokenizer, example.prompt_text)
                 ids = modeling.prompt_ids(self.tokenizer, prompt_text, max_tokens=max_prompt)
@@ -199,10 +185,16 @@ class GRPOTrainer:
                 if max(abs(value) for value in adv) < 1e-9:
                     self.stats["zero_advantage_steps"] += 1
 
-                self.optimizer.zero_grad(set_to_none=True)
                 result = self._completion_loss(example, rollouts, adv)
-                if result["tokens"] == 0:
+                pending += int(result["tokens"] > 0)
+                final = epoch == epochs - 1 and pos == len(order) - 1
+                self.stats["examples_seen"] += 1
+                self._log_step(epoch, example, rewards, adv, breakdowns, rollouts, result, log)
+                if not pending or (pending < accum and not final):
                     continue
+                for param in self.model.parameters():
+                    if param.grad is not None:
+                        param.grad.div_(pending)
                 torch.nn.utils.clip_grad_norm_(
                     [p for p in self.model.parameters() if p.requires_grad], grad_clip)
                 self.optimizer.step()
@@ -210,26 +202,28 @@ class GRPOTrainer:
 
                 self.global_step += 1
                 self.stats["steps"] += 1
-                self.stats["examples_seen"] += 1
-                self._log_step(epoch, example, rewards, adv, breakdowns, rollouts, result, log)
-
+                self.optimizer.zero_grad(set_to_none=True)
+                pending = 0
                 if save_steps and self.global_step % save_steps == 0:
                     self.save(f"checkpoint-{self.global_step}", log=log)
                 if max_steps and self.global_step >= max_steps:
                     self.metrics.close()
+                    self.samples.close()
                     self.stats["seconds"] = round(time.perf_counter() - start, 1)
                     return self.stats
         self.metrics.close()
+        self.samples.close()
         self.stats["seconds"] = round(time.perf_counter() - start, 1)
         return self.stats
 
     def _log_step(self, epoch, example, rewards, adv, breakdowns, rollouts, result, log) -> None:
+        step = self.global_step + 1
         component = {
             name: round(sum(b.rewards[name] for b in breakdowns) / max(1, len(breakdowns)), 4)
             for name in ("exec", "judge", "syntax", "schema", "ngram", "format")
         }
         record = {
-            "step": self.global_step,
+            "step": step,
             "epoch": epoch,
             "qid": example.qid,
             "db_id": getattr(example.record, "db_id", ""),
@@ -249,7 +243,7 @@ class GRPOTrainer:
         self.metrics.write(record)
         # keep the raw completions: the paper's A.2/A.6 analyses are exactly this table
         self.samples.write({
-            "step": self.global_step,
+            "step": step,
             "qid": example.qid,
             "completions": [
                 {"reward": round(reward, 4), "rewards": breakdown.rewards,
@@ -258,9 +252,9 @@ class GRPOTrainer:
                 for rollout, reward, breakdown in zip(rollouts, rewards, breakdowns)
             ],
         })
-        if self.global_step % self.log_every == 0:
+        if step % self.log_every == 0:
             log(
-                f"[grpo] step {self.global_step} qid={record['qid']} loss={record['loss']:.4f} "
+                f"[grpo] step {step} qid={record['qid']} loss={record['loss']:.4f} "
                 f"R={record['rewards']} exec={component['exec']:.2f} "
                 f"toks={record['mean_completion_tokens']} lr={record['lr']:.2e}"
             )
@@ -273,8 +267,6 @@ class GRPOTrainer:
         self.tokenizer.save_pretrained(path)
         with open(os.path.join(path, "trainer_state.json"), "w", encoding="utf-8") as fh:
             json.dump({"global_step": self.global_step, "stats": self.stats}, fh, indent=2)
-        self.metrics.close()
-        self.samples.close()
         log(f"[grpo] saved {path}")
         return path
 

@@ -1,97 +1,28 @@
-# 05 · 训练
+# 训练与诊断
 
-三个入口：GRPO（主）、SFT（基线）、STaR-SFT（基线）。全部 4bit NF4 + LoRA，只训练适配器。
+## 确认实验设置
 
-## 1. 显存预算（实测，RTX 4070 Laptop 8.19 GB）
+| 参数 | 短训练 | GRPO 正式配置 | SFT 基线 |
+|---|---|---|---|
+| 每题候选数 | 2 | 6 | 1 条监督答案 |
+| 每次更新累积问题数 | 1 | 32 | 32 |
+| 轮数 | 1 | 3 | 3 |
+| 学习率 | 1e-6 | 1e-6 | 1e-5 |
+| 调度 | 常数 | 0.1% 预热后保持常数 | 余弦 |
+| 配置 | grpo_3b_smoke.yaml | grpo_3b_full.yaml | base.yaml |
 
-| 项 | 占用 | 说明 |
-|---|---|---|
-| 4bit 权重（3B） | 2.06 GB | 含 fp16 嵌入；`load_in_4bit` + NF4 双量化 |
-| LoRA + 优化器状态 | ~0.1 GB | 29,933,568 个可训练参数 |
-| 峰值（GRPO 采样 + 反传） | **3.62 GB** | 实测 `torch.cuda.max_memory_allocated` |
-| 峰值（3B 推理 512 token） | ~3.06 GB | 上表是训练；推理更低 |
-| 桌面已占用 | 2.9–4.8 GB | 因此脚本会在启动时打印 free VRAM |
+每个进程只使用一张卡。每次处理一道题，`grad_accum` 控制累积，单独改 `batch_size` 不会增加并行度。项目把附录 A.1 的有效批量 32 解释为 32 道题。跨轮累积，最后不足 32 题时按实际有效题数平均梯度，再裁剪和更新。若有 8,026 题且全部有效，三轮共 753 次更新。
 
-两个让 `G=6` 也能放下的实现选择：
+## 一次更新如何发生
 
-1. **逐 completion 反传**：激活值随单条长度增长，不随 `G` 增长。
-2. **LM head 分块 + checkpoint**（`training/loss.py`）：词表 151,936，若一次性算
-   `[1, 1200, 151936]` 的 fp32 log-softmax 需要 ~0.73 GB，且 `log_softmax` 还要保存输出；分块
-   （默认 256 token/块）并在反传时重算，让这块内存与序列长度解耦。
+1. 在 eval 模式下采样。切回训练模式后逐条计算回答的对数概率，禁用适配器计算参考概率。
+2. 计算六项奖励与相对优势，按[目标函数](02-method.md)反向传播。默认 LoRA dropout 为零。
+3. 累积完成后执行 AdamW 和学习率调度。只有优化器更新才计入 `--steps`。
 
-## 2. GRPO 配置（`configs/base.yaml` → `grpo:`）
+## 判断训练是否有效
 
-| 键 | 默认 | 论文 |
-|---|---|---|
-| `group_size` | 6 | 6 |
-| `epochs` | 3 | 3 |
-| `learning_rate` | 1e-6 | 1e-6 |
-| `warmup_ratio` | 0.001 | 0.1% |
-| `epsilon` | 0.2 | 未披露 |
-| `beta` | 0.04 | 未披露 |
-| `advantage_scale` | `mean` | `r_i - mean(r)`（无 std） |
-| `loss_norm` | `group_tokens` | 未披露 |
-| `reuse_old_logps` | true | — |
-| `logits_chunk` | 256 | — |
-| `gradient_checkpointing` | true | — |
-| `max_new_tokens` | 512 | — |
-| `save_steps` | 20 | — |
+查看 `train_metrics.jsonl` 中的 `advantage_absmax`、`truncated` 和 `exec_rate`。同一个 step 下的多行对应不同问题。若优势持续为零，先查 `completions.jsonl`，确认回答是否在输出 SQL 前被截断。组内优势均值为零是预期行为，单看 loss 接近零也不能判断参数是否更新。
 
-`grpo.batch_size × grad_accum` 对应论文的有效 batch 32（本机只能 1，见 `configs/grpo_3b_full.yaml` 的注释）。
+`checkpoint-*` 和 `final/` 保存适配器、分词器与统计信息。加载时需要同一基座，当前不保存完整优化器和调度器状态，不能无损续训。
 
-## 3. 一个必须知道的坑：生成时要在 eval 模式
-
-第一版在 `model.train()` 状态下直接 `generate`，3B 输出退化成 token 沙拉
-（```` ``` | 8 people people4.241. **11224, a3 ... ````）。同一份权重、同一提示词，切到
-`model.eval()` 立刻恢复正常 SQL。原因是训练态下 LoRA/dropout 生效，而 GRPO 需要"干净"的采样
-分布。修法：
-
-```python
-self.model.eval();  rollouts = sample_group(...);  self.model.train()
-```
-
-这条同时保证 \(\pi_{\theta_{\text{old}}}\) 是采样时那一份策略（与反传时同一份权重）。
-
-## 4. 落盘产物（`outputs/runs/<时间戳>_grpo/`）
-
-| 文件 | 内容 |
-|---|---|
-| `run.json` | 完整解析后配置、规模、启动参数 |
-| `train_metrics.jsonl` | 每步：loss、六项奖励均值、advantage 均值/绝对值最大、exec 率、completion 平均长度、截断数、lr、显存峰值、耗时 |
-| `completions.jsonl` | 每步每条候选的原始输出（论文 A.2/A.6 的定性分析就靠它） |
-| `judge_cache.jsonl` | judge 原始分缓存 |
-| `checkpoint-*` / `final/` | LoRA 适配器 + tokenizer + `trainer_state.json` |
-
-实测一步（G=2、128 token）：`loss=-0.0061`、`rewards=[1.0227, 1.0]`、advantage 绝对值最大
-0.0114、48 s/步、峰值显存 3.62 GB。
-
-## 5. SFT 基线
-
-`training/sft.py`：completion-only 交叉熵（prompt 掩成 `-100`），复用同一套分块 LM head，
-lr 1e-5 + cosine warmup，3 epochs。数据由 `scripts/build_sft_data.py` 生成（prompt = 附录 A.3 的
-SFT 提示词，completion = ```sql 围栏里的 gold SQL），gold 跑不通的样本默认跳过并计数。
-
-实测：2 步 6.2 s，loss 0.37 → 0.52（步数太少，只看趋势与可运行性）。
-
-## 6. STaR-SFT 基线
-
-`training/star.py`，四步复刻论文 §3.3：
-
-1. 用附录 A.3 的 **Divide-and-Conquer** 提示词请教师模型产出完整思维链；
-2. 抽出最终 SQL 并执行，和 gold 结果一致才保留整条轨迹；
-3. 不一致时把 **gold SQL 作为 hint** 追加，重试一次（`star.attempts`）；
-4. 通过者写成 SFT 数据。
-
-教师可配置：`teacher: llm`（`.env` 的端点）或 `mock`（离线合成轨迹，**内含 gold SQL，仅用于跑通
-管线**，绝不能当成复现结果）。实测 mock 教师 2 例全部保留。
-
-## 7. 表 1 的消融
-
-`scripts/make_ablation_configs.py` 生成 `configs/ablations/*.yaml`（exe / exe+syn /
-exe+syn+schema / +ngram / all / only-rlaif / no-reasoning），只改 `rewards.enabled`；配合
-`--config configs/ablations/<row>.yaml` 直接跑，命令形如：
-
-```bat
-conda run -n rsql python scripts\run_grpo.py --config configs\ablations\exe_syn.yaml ^
-    --split dev --limit 2 --steps 2 --group-size 2 --max-new-tokens 128
-```
+SFT 使用 `build_sft_data.py` 构造直接生成 SQL 的样本，默认跳过参考 SQL 执行失败的题。STaR 使用 `build_star_data.py` 构造带推理的样本，带参考答案的重试只用于离线数据构造。两种基线共用 `run_sft.py`。消融配置在 `configs/ablations/`，加载时直接覆盖 base，需自行核对链接、评审和累积参数。

@@ -1,7 +1,6 @@
-# Smoke-scale GRPO: 3B in 4-bit, G=2, short completions, mock judge.
-# Purpose: prove the Algorithm-1 loop runs (and stays inside ~5 GB VRAM), not to learn.
+# Smoke-scale GRPO: BF16 3B, G=2, short completions, mock judge.
+# Purpose: prove the Algorithm-1 loop runs, not to learn.
 model:
-  load_in_4bit: true
   max_prompt_tokens: 900
 
 rewards:
@@ -14,7 +13,7 @@ linking:
 grpo:
   group_size: 2
   epochs: 1
-  max_new_tokens: 96
+  max_new_tokens: 512
   logits_chunk: 128
   save_steps: 3
   learning_rate: 1.0e-6

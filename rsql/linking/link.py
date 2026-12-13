@@ -66,7 +66,9 @@ def link_record(record, db_entry: dict, cfg: dict, client: ChatClient | None = N
     if chosen == "none":
         return _raw_link(record, db_entry, cfg, chosen, client)
 
-    cache_mode = "heuristic" if chosen == "union" and not (client and client.available()) else chosen
+    if chosen in ("union", "llm") and client is None:
+        client = ChatClient(cfg)
+    cache_mode = chosen
     own_store = store is None
     if store is None:
         # NB: `store or LinkStore(...)` would be wrong here -- an empty LinkStore is falsy
@@ -74,11 +76,10 @@ def link_record(record, db_entry: dict, cfg: dict, client: ChatClient | None = N
         store = LinkStore(cfg, getattr(record, "split", ""), cache_mode,
                           tag=_tag(cache_mode, client, cfg))
     cached = store.get(record.qid)
-    if cached is not None:
+    # Older releases could persist union (gold) entries in the heuristic cache.
+    if cached is not None and cached.get("mode") == chosen:
         payload = dict(cached)
         payload["cached"] = True
-        if chosen == "union" and payload.get("mode") != "union":
-            payload = merge_links(payload, gold_link(record, db_entry), mode="union")
         return payload
 
     payload = _raw_link(record, db_entry, cfg, chosen, client)

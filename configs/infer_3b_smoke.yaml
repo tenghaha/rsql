@@ -1,6 +1,5 @@
-# Smoke-scale inference with the real 3B model (4-bit) on MINIDEV.
+# Smoke-scale inference with the real 3B model (BF16) on MINIDEV.
 model:
-  load_in_4bit: true
   max_prompt_tokens: 1400
 
 inference:

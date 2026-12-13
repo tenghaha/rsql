@@ -1,16 +1,8 @@
-"""Model/tokenizer loading, LoRA, and the reference-policy switch.
-
-Hardware reality on this host: an RTX 4070 Laptop with 8 GB, of which ~2.9 GB is already
-used by the desktop, leaving ~5 GB. A 3B model in bf16 is 6.2 GB, so the default is 4-bit
-NF4 (≈2.8 GB including the fp16 embeddings) plus LoRA adapters. The reference policy is the
-*same* weights with the adapter disabled, which costs nothing extra -- exactly the trick
-used for memory-lean GRPO.
-"""
+"""BF16 model and LoRA on the first visible CUDA device."""
 
 from __future__ import annotations
 
 import contextlib
-import inspect
 import os
 
 import torch
@@ -51,34 +43,8 @@ def load_tokenizer(model_path: str):
     return tokenizer
 
 
-def _from_pretrained(model_path: str, quantization_config=None, dtype=None, attn: str | None = None,
-                     device_map=None):
-    """``from_pretrained`` with a ``dtype`` / ``torch_dtype`` compatibility shim."""
-    from transformers import AutoModelForCausalLM
-
-    kwargs = {"trust_remote_code": False}
-    if quantization_config is not None:
-        kwargs["quantization_config"] = quantization_config
-    if attn:
-        kwargs["attn_implementation"] = attn
-    if device_map is not None:
-        kwargs["device_map"] = device_map
-    signature = inspect.signature(AutoModelForCausalLM.from_pretrained)
-    accepts_dtype = "dtype" in signature.parameters
-    if dtype is not None:
-        kwargs["dtype" if accepts_dtype else "torch_dtype"] = dtype
-    try:
-        return AutoModelForCausalLM.from_pretrained(model_path, **kwargs)
-    except TypeError as exc:
-        if dtype is not None and "dtype" in str(exc) and accepts_dtype:
-            kwargs.pop("dtype", None)
-            kwargs["torch_dtype"] = dtype
-            return AutoModelForCausalLM.from_pretrained(model_path, **kwargs)
-        raise
-
-
 def load_model(cfg: dict, for_training: bool = False):
-    """Load the base model, optionally 4-bit, on the local GPU."""
+    """Load the base model, on the local GPU."""
     model_cfg = cfg.get("model") or {}
     path = model_cfg.get("path")
     if not path or not os.path.isdir(path):
@@ -88,20 +54,13 @@ def load_model(cfg: dict, for_training: bool = False):
     dtype = _torch_dtype(model_cfg.get("compute_dtype", "bfloat16"))
     attn = model_cfg.get("attn_implementation") or "sdpa"
 
-    quantization_config = None
-    if bool(model_cfg.get("load_in_4bit", True)):
-        from transformers import BitsAndBytesConfig
+    from transformers import AutoModelForCausalLM
 
-        quantization_config = BitsAndBytesConfig(
-            load_in_4bit=True,
-            bnb_4bit_quant_type=str(model_cfg.get("bnb_4bit_quant_type", "nf4")),
-            bnb_4bit_use_double_quant=bool(model_cfg.get("bnb_4bit_double_quant", True)),
-            bnb_4bit_compute_dtype=dtype,
-        )
-
-    device_map = {"": 0} if torch.cuda.is_available() else None
-    model = _from_pretrained(path, quantization_config=quantization_config, dtype=dtype,
-                             attn=attn, device_map=device_map)
+    if not torch.cuda.is_available():
+        raise RuntimeError("CUDA unavailable. Check --gpu and the CUDA-enabled torch installation.")
+    model = AutoModelForCausalLM.from_pretrained(
+        path, dtype=dtype, attn_implementation=attn, device_map={"": 0},
+    )
     model.config.use_cache = not for_training
     if for_training:
         prepare_for_training(model)
@@ -109,11 +68,6 @@ def load_model(cfg: dict, for_training: bool = False):
 
 
 def prepare_for_training(model, gradient_checkpointing: bool = True) -> None:
-    from peft import prepare_model_for_kbit_training
-
-    if getattr(model, "is_loaded_in_4bit", False) or getattr(model, "is_loaded_in_8bit", False):
-        # keeps layernorms in fp32 and enables input grads for frozen embeddings
-        model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=gradient_checkpointing)
     if gradient_checkpointing:
         _enable_gradient_checkpointing(model)
 

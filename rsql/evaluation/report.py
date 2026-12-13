@@ -65,7 +65,7 @@ def render_report(result: dict, title: str = "Evaluation", source: str = "",
               "| 配置 | 论文 EX (%) | 论文 filtered-schema EX (%) |", "|---|---|---|"]
     for name, ref in PAPER_REFERENCE.items():
         lines.append(f"| {name} | {ref['ex']:.2f} | {ref['fs_ex']:.2f} |")
-    lines += ["", "> 论文数字来自 8×H100 上的全量训练；本机只做限量验证，"
+    lines += ["", "> 论文使用特定训练集、链接器和评测协议，条件不一致时"
                   "两者不可直接比较（见 `docs/08-reproduction-status.md`）。", ""]
 
     if notes:

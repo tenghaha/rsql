@@ -1,4 +1,4 @@
-"""GRPO training (paper Algorithm 1). Limited runs only on this machine."""
+"""GRPO training (paper Algorithm 1)."""
 
 from __future__ import annotations
 
@@ -21,9 +21,14 @@ def main() -> int:
     parser.add_argument("--group-size", type=int, default=None)
     parser.add_argument("--max-new-tokens", type=int, default=None)
     parser.add_argument("--prompt-limit", type=int, default=None, help="build prompts for N examples")
+    parser.set_defaults(split="train")
     args = parser.parse_args()
     cfg = load(args)
 
+    if cfg["rewards"]["judge"]["provider"] == "openai":
+        missing = ChatClient(cfg).missing()
+        if missing:
+            parser.error(missing)
     grpo_cfg = cfg.setdefault("grpo", {})
     if args.group_size:
         grpo_cfg["group_size"] = args.group_size
@@ -38,6 +43,8 @@ def main() -> int:
         log("!! warning: an incorrect query could out-score a correct one with these weights")
 
     records = records_for(args, cfg)
+    if not records:
+        parser.error("no training records")
     if args.prompt_limit:
         records = records[: args.prompt_limit]
     seed_everything(int((cfg.get("run") or {}).get("seed", 42)))

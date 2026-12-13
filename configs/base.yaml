@@ -1,9 +1,9 @@
-# Base configuration: every experiment YAML is a shallow override of this file.
+# Base configuration: every experiment YAML is a recursive override of this file.
 # Paper hyperparameters (appendix A.1 / section 4.1) are marked "[paper]".
 # Values we had to assume are marked "[ours]" and explained in docs/02-method.md.
 
 paths:
-  bird_root: D:/JEV/BIRD
+  bird_root: data/BIRD
   artifacts: artifacts
   outputs: outputs
   models: models
@@ -71,9 +71,7 @@ llm:
   max_tokens: 2048
   timeout: 180
   retries: 3
-  extra_body:                # deepseek-flash spends its whole budget on hidden reasoning
-    thinking:
-      type: disabled
+  extra_body: {}
 
 # ---------------------------------------------------------------------------
 # Schema linking (paper: Gemini-1.5-Pro + CHESS)
@@ -93,15 +91,14 @@ linking:
 model:
   name: Qwen2.5-Coder-3B-Instruct
   path: models/Qwen2.5-Coder-3B-Instruct
-  load_in_4bit: true
   compute_dtype: bfloat16
   attn_implementation: sdpa
   lora:
     r: 16
     alpha: 32
-    dropout: 0.05
+    dropout: 0.0
     target_modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
-  max_prompt_tokens: 1400
+  max_prompt_tokens: 4096
   max_new_tokens: 512
   temperature: 1.0            # [ours] sampling temperature for GRPO rollouts
   top_p: 1.0                  # [ours]
@@ -119,7 +116,7 @@ grpo:
   epsilon: 0.2                # [ours] paper does not state the clip value
   beta: 0.04                  # [ours] paper does not state the KL coefficient
   advantage_scale: mean       # [paper] A_i = r_i - mean(r)  (no std division)
-  loss_norm: group_tokens     # group_tokens | completion_mean
+  loss_norm: completion_mean     # group_tokens | completion_mean
   max_new_tokens: 512
   temperature: 1.0
   top_p: 1.0
@@ -132,7 +129,7 @@ grpo:
 # ---------------------------------------------------------------------------
 sft:
   batch_size: 1
-  grad_accum: 1
+  grad_accum: 32
   epochs: 3                   # [paper]
   learning_rate: 1.0e-5       # [paper] cosine schedule
   scheduler: cosine
@@ -162,7 +159,7 @@ inference:
   max_new_tokens: 512
   self_correct: false
   self_correct_rounds: 1
-  selection: first            # first | exec_vote | exec_then_judge
+  selection: first            # first | exec_vote | exec_first
   link_mode: null             # null -> linking.mode
 
 run:

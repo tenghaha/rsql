@@ -47,8 +47,8 @@ def test_kl_k3_is_zero_when_policies_agree_and_positive_otherwise():
     ref_lower = logp - 0.5  # pi_ref puts less mass on the sampled tokens
     different = grpo_terms(logp, logp, ref_lower, advantage=1.0,
                            mask=torch.ones_like(logp), epsilon=0.2, beta=0.04)
-    # k3 estimate: (r-1) - log r with r = e^{0.5}
-    expected = (math.exp(0.5) - 1.0) - 0.5
+    # k3 estimate: (r-1) - log r with r = e^{-0.5}
+    expected = (math.exp(-0.5) - 1.0) + 0.5
     assert float(different["kl_sum"]) == pytest.approx(2 * expected, rel=1e-6)
     assert float(different["kl_sum"]) > 0
 
@@ -60,7 +60,7 @@ def test_negative_advantage_inverts_the_gradient_direction():
                        epsilon=0.2, beta=0.0)
     loss = -terms["surrogate_sum"]
     loss.backward()
-    # A<0 -> the objective pushes the sampled tokens' probability up
+    # A<0 -> the objective pushes the sampled tokens' probability down
     assert float(logp.grad) == pytest.approx(1.0)
 
 

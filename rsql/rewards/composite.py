@@ -95,13 +95,12 @@ class RewardEvaluator:
         self.judge = judge
         self.weights = weights_of(cfg)
         self.enabled = enabled_of(cfg)
-        self._exec_cache: dict[str, ExecResult] = {}
         self.n_candidates = 0
 
     # -- single candidate ----------------------------------------------------
     def evaluate(self, ctx: RewardContext, text: str,
                  exec_cache: dict | None = None) -> RewardBreakdown:
-        cache = exec_cache if exec_cache is not None else self._exec_cache
+        cache = exec_cache if exec_cache is not None else {}
         if ctx.judge is None and self.judge is not None:
             ctx.judge = self.judge  # the evaluator owns the judge unless a context overrides
         candidate: Candidate = prepare_candidate(text, ctx, exec_cache=cache)
