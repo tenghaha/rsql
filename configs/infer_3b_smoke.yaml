@@ -1,0 +1,20 @@
+# Smoke-scale inference with the real 3B model (4-bit) on MINIDEV.
+model:
+  load_in_4bit: true
+  max_prompt_tokens: 1400
+
+inference:
+  backend: hf
+  num_candidates: 1
+  temperature: 0.0
+  max_new_tokens: 512
+  self_correct: false
+  selection: first
+  link_mode: heuristic
+
+rewards:
+  judge:
+    provider: mock
+
+run:
+  limit: 2

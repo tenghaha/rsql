@@ -1,0 +1,10 @@
+# Smoke-scale STaR-SFT data construction (offline teacher by default).
+star:
+  teacher: mock
+  attempts: 2
+
+linking:
+  mode: union
+
+run:
+  limit: 3

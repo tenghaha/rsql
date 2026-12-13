@@ -1,0 +1,171 @@
+# Base configuration: every experiment YAML is a shallow override of this file.
+# Paper hyperparameters (appendix A.1 / section 4.1) are marked "[paper]".
+# Values we had to assume are marked "[ours]" and explained in docs/02-method.md.
+
+paths:
+  bird_root: D:/JEV/BIRD
+  artifacts: artifacts
+  outputs: outputs
+  models: models
+
+# one entry per split: questions / tables metadata / sqlite directory
+split:
+  dev:
+    questions: "{bird_root}/dev_20240627/dev.json"
+    tables: "{bird_root}/dev_20240627/dev_tables.json"
+    databases: "{bird_root}/dev_20240627/dev_databases"
+  minidev:
+    questions: "{bird_root}/MINIDEV/mini_dev_sqlite.json"
+    tables: "{bird_root}/MINIDEV/dev_tables.json"
+    databases: "{bird_root}/MINIDEV/dev_databases"
+  train:
+    questions: "{bird_root}/train/train.json"
+    tables: "{bird_root}/train/train_tables.json"
+    databases: "{bird_root}/train/train_databases"
+
+schema:
+  sample_scan_rows: 200      # rows read per table when sampling example values
+  sample_values: 3           # values kept per column for the DDL comments
+  max_sample_chars: 120
+
+executor:
+  timeout_seconds: 15
+  mode: multiset             # multiset (exact row multiset) | set (official BIRD leaderboard)
+  numeric_ndigits: 6
+  read_only: true
+
+# ---------------------------------------------------------------------------
+# Reward suite -- section 3.2 + Algorithm 1
+# ---------------------------------------------------------------------------
+rewards:
+  enabled: [exec, judge, syntax, schema, ngram, format]
+  weights:                   # [paper] w_exec=3, w_judge=2, everything else 1
+    exec: 3.0
+    judge: 2.0
+    syntax: 1.0
+    schema: 1.0
+    ngram: 1.0
+    format: 1.0
+  ngram:
+    n: 2                     # [paper] bigrams
+    unit: token              # token | char  (token is the reading that reproduces Figure 2)
+  syntax:
+    require_exec: true       # "valid and executes without errors"
+  format:
+    require_reasoning: true  # false -> the "no reasoning" ablation of Table 1
+  judge:
+    provider: mock           # mock | openai   (smoke tests use mock, see docs/03-rewards.md)
+    upper: 2.0               # [paper] judge answers in [0.0, 2.0]; we divide by this
+    max_calls: 0             # 0 = unlimited; set a cap when spending API quota
+    max_tokens: 16
+    cache: true
+
+# ---------------------------------------------------------------------------
+# Chat model used for schema linking, judging and STaR traces
+# ---------------------------------------------------------------------------
+llm:
+  api_key_env: OPENAI_API_KEY
+  base_url_env: OPENAI_API_BASE
+  model_env: OPENAI_API_MODEL
+  temperature: 0.0
+  max_tokens: 2048
+  timeout: 180
+  retries: 3
+  extra_body:                # deepseek-flash spends its whole budget on hidden reasoning
+    thinking:
+      type: disabled
+
+# ---------------------------------------------------------------------------
+# Schema linking (paper: Gemini-1.5-Pro + CHESS)
+# ---------------------------------------------------------------------------
+linking:
+  mode: heuristic            # llm | heuristic | gold | union | none
+  max_tables: 8
+  max_columns_per_table: 24
+  shortlist_factor: 3
+  union_with_heuristic: true
+  include_descriptions: true
+  max_tokens: 700
+
+# ---------------------------------------------------------------------------
+# Model + LoRA
+# ---------------------------------------------------------------------------
+model:
+  name: Qwen2.5-Coder-3B-Instruct
+  path: models/Qwen2.5-Coder-3B-Instruct
+  load_in_4bit: true
+  compute_dtype: bfloat16
+  attn_implementation: sdpa
+  lora:
+    r: 16
+    alpha: 32
+    dropout: 0.05
+    target_modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+  max_prompt_tokens: 1400
+  max_new_tokens: 512
+  temperature: 1.0            # [ours] sampling temperature for GRPO rollouts
+  top_p: 1.0                  # [ours]
+
+# ---------------------------------------------------------------------------
+# GRPO (appendix A.1)
+# ---------------------------------------------------------------------------
+grpo:
+  group_size: 6               # [paper] 6 completions per prompt
+  batch_size: 1
+  grad_accum: 1
+  epochs: 3                   # [paper]
+  learning_rate: 1.0e-6       # [paper] constant schedule, 0.1% warmup
+  warmup_ratio: 0.001
+  epsilon: 0.2                # [ours] paper does not state the clip value
+  beta: 0.04                  # [ours] paper does not state the KL coefficient
+  advantage_scale: mean       # [paper] A_i = r_i - mean(r)  (no std division)
+  loss_norm: group_tokens     # group_tokens | completion_mean
+  max_new_tokens: 512
+  temperature: 1.0
+  top_p: 1.0
+  save_steps: 20
+  log_every: 1
+  gradient_checkpointing: true
+
+# ---------------------------------------------------------------------------
+# SFT baseline (appendix A.1)
+# ---------------------------------------------------------------------------
+sft:
+  batch_size: 1
+  grad_accum: 1
+  epochs: 3                   # [paper]
+  learning_rate: 1.0e-5       # [paper] cosine schedule
+  scheduler: cosine
+  warmup_ratio: 0.03
+  max_length: 2048
+  save_steps: 20
+  gradient_checkpointing: true
+
+# ---------------------------------------------------------------------------
+# STaR-SFT baseline (section 3.3)
+# ---------------------------------------------------------------------------
+star:
+  attempts: 2                 # second attempt gets the gold SQL as a hint
+  temperature: 0.2
+  max_new_tokens: 1024
+  teacher: llm                # llm | mock
+  max_calls: 0
+
+# ---------------------------------------------------------------------------
+# Inference
+# ---------------------------------------------------------------------------
+inference:
+  backend: hf                 # hf | openai | mock
+  num_candidates: 1
+  temperature: 0.0
+  top_p: 1.0
+  max_new_tokens: 512
+  self_correct: false
+  self_correct_rounds: 1
+  selection: first            # first | exec_vote | exec_then_judge
+  link_mode: null             # null -> linking.mode
+
+run:
+  seed: 42
+  limit: 5
+  allow_full: false

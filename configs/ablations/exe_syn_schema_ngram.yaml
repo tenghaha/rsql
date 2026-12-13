@@ -1,0 +1,7 @@
+# Table 1 ablation: exe_syn_schema_ngram
+rewards:
+  enabled:
+  - exec
+  - syntax
+  - schema
+  - ngram

@@ -1,0 +1,4 @@
+# Table 1 ablation: only_rlaif
+rewards:
+  enabled:
+  - judge

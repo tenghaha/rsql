@@ -1,0 +1,31 @@
+# The paper's GRPO setting (appendix A.1), kept for completeness.
+# 8xH100, 8,026 filtered examples, 3 epochs, G=6, effective batch 32.
+# THIS MACHINE CANNOT RUN IT -- the guards in scripts/_common.py refuse it without
+# --allow-full, and docs/08-reproduction-status.md explains what is missing.
+model:
+  load_in_4bit: true
+  max_prompt_tokens: 1400
+
+rewards:
+  judge:
+    provider: openai          # RLAIF needs a real judge
+    max_calls: 0
+
+linking:
+  mode: llm
+
+grpo:
+  group_size: 6
+  batch_size: 1
+  grad_accum: 32              # effective batch 32
+  epochs: 3
+  learning_rate: 1.0e-6
+  warmup_ratio: 0.001
+  epsilon: 0.2
+  beta: 0.04
+  max_new_tokens: 512
+  save_steps: 100
+
+run:
+  limit: 8026
+  allow_full: true

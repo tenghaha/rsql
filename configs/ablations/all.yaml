@@ -1,0 +1,9 @@
+# Table 1 ablation: all
+rewards:
+  enabled:
+  - exec
+  - judge
+  - syntax
+  - schema
+  - ngram
+  - format

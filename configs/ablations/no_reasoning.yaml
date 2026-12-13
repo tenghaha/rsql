@@ -1,0 +1,11 @@
+# Table 1 ablation: no_reasoning
+rewards:
+  enabled:
+  - exec
+  - judge
+  - syntax
+  - schema
+  - ngram
+  - format
+  format:
+    require_reasoning: false

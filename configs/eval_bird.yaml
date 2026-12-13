@@ -1,0 +1,13 @@
+# Evaluation defaults: paper's exact-row-match EX, BIRD dev difficulty strata.
+executor:
+  mode: multiset
+  timeout_seconds: 15
+  numeric_ndigits: 6
+
+rewards:
+  ngram:
+    n: 2
+    unit: token
+
+run:
+  limit: 20

@@ -1,0 +1,18 @@
+# secrets
+.env
+
+# artefacts that can be rebuilt from BIRD + configs
+artifacts/
+outputs/
+models/
+.plan/
+
+# python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# scratch
+tmp/
+*.log

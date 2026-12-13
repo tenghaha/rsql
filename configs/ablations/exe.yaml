@@ -1,0 +1,4 @@
+# Table 1 ablation: exe
+rewards:
+  enabled:
+  - exec

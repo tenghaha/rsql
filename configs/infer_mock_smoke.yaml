@@ -1,0 +1,14 @@
+# Offline pipeline smoke: mock backend, no GPU, no network.
+# Measures the harness only -- never report these EX numbers as model results.
+inference:
+  backend: mock
+  num_candidates: 1
+  selection: first
+  link_mode: heuristic
+
+rewards:
+  judge:
+    provider: mock
+
+run:
+  limit: 5
