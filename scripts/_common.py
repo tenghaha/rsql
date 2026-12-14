@@ -105,15 +105,28 @@ def run_limit(args, cfg):
     return limit
 
 
+def valid_review(row):
+    """Both the resume cursor and training reader require one final row per question."""
+    if not isinstance(row, dict) or type(row.get("qid")) is not int or not isinstance(row.get("db_id"), str):
+        return False
+    votes = row.get("verdicts")
+    if not isinstance(votes, list) or not all(type(v) is bool for v in votes):
+        return False
+    if row.get("status") == "skipped":
+        return (row.get("keep") is False and len(votes) < 2
+                and type(row.get("failed_reviewer")) is int
+                and row["failed_reviewer"] == len(votes) + 1
+                and row.get("reason") in ("truncated", "invalid_json", "request_failed"))
+    return "status" not in row and len(votes) == 2 and row.get("keep") is any(votes)
+
+
 def filtered_train(records, path, *, sample=None):
     decisions = {}
     with open(path, encoding="utf-8") as fh:
         for line in fh:
             row = json.loads(line)
             key = row["qid"], row["db_id"]
-            votes = row["verdicts"]
-            if (key in decisions or len(votes) != 2 or not all(type(v) is bool for v in votes)
-                    or row["keep"] is not any(votes)):
+            if key in decisions or not valid_review(row):
                 raise ValueError(f"invalid or duplicate verdict for {key}")
             decisions[key] = row["keep"]
     if set(decisions) != {(r.qid, r.db_id) for r in records}:

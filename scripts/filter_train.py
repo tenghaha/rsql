@@ -8,10 +8,11 @@ from contextlib import ExitStack
 import json
 import os
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from _common import base_parser, load, log, records_for  # noqa: E402
+from _common import base_parser, load, log, records_for, valid_review  # noqa: E402
 from rsql.llm.client import ChatClient, extract_json  # noqa: E402
 
 PROMPT = """You are a database expert reviewing a Text-to-SQL benchmark sample.
@@ -40,6 +41,7 @@ def build_reviewers(cfg: dict) -> list[ChatClient]:
         prefix = f"FILTER_{index}_API_"
         settings = {
             **cfg.get("llm", {}),
+            "retries": 1,  # review() owns the three-attempt budget, including transport errors
             "api_key_env": prefix + "KEY",
             "base_url_env": prefix + "BASE",
             "model_env": prefix + "MODEL",
@@ -61,24 +63,21 @@ def lock_output(fh):
 
 def resume_position(fh, records):
     """Validate a complete ordered prefix before any API requests or writes."""
-    completed = kept = 0
+    completed = kept = skipped = 0
     for line_no, line in enumerate(fh, 1):
         try:
             row = json.loads(line)
             record = records[completed]
-            votes = row["verdicts"]
-            valid = (line.endswith("\n") and type(row["qid"]) is int
-                     and (row["qid"], row["db_id"]) == (record.qid, record.db_id)
-                     and isinstance(votes, list) and len(votes) == 2
-                     and all(type(v) is bool for v in votes)
-                     and row["keep"] is any(votes))
+            valid = (line.endswith("\n") and valid_review(row)
+                     and (row["qid"], row["db_id"]) == (record.qid, record.db_id))
         except (IndexError, KeyError, TypeError, ValueError):
             valid = False
         if not valid:
             raise ValueError(f"line {line_no} is incomplete or does not match the selected records")
         completed += 1
         kept += int(row["keep"])
-    return completed, kept
+        skipped += int(row.get("status") == "skipped")
+    return completed, kept, skipped
 
 
 def review(client, prompt, max_tokens, label):
@@ -87,14 +86,22 @@ def review(client, prompt, max_tokens, label):
     for attempt in range(3):
         result = client.chat(prompt=prompt, temperature=0.0, max_tokens=max_tokens)
         truncated = result.extra.get("finish_reason") == "length"
-        parsed = extract_json(result.content or "")
-        if result.ok and not truncated and isinstance(parsed, dict) and type(parsed.get("correct")) is bool:
-            return parsed["correct"], attempt + 1
-        reason = result.error or ("truncated" if truncated else "invalid JSON")
-        if result.error or attempt == 2:
-            raise ValueError(f"{label}: {reason} (max_tokens={max_tokens})")
-        max_tokens = min(ceiling, max_tokens * 2)
-        log(f"{label}: {reason}, retrying with max_tokens={max_tokens}")
+        if result.error:
+            reason = "request_failed"
+        elif truncated:
+            reason = "truncated"
+        else:
+            parsed = extract_json(result.content or "")
+            if isinstance(parsed, dict) and type(parsed.get("correct")) is bool:
+                return parsed["correct"], attempt + 1, None
+            reason = "invalid_json"
+        if attempt == 2:
+            return None, 3, reason
+        if result.error:
+            time.sleep(2 ** attempt)
+        else:
+            max_tokens = min(ceiling, max_tokens * 2)
+        log(f"{label}: {reason}, retry {attempt + 1}/2 with max_tokens={max_tokens}")
 
 
 def main() -> int:
@@ -130,15 +137,15 @@ def main() -> int:
     max_tokens = int(cfg.get("llm", {}).get("max_tokens", 2048))
     if not records or max_tokens <= 0:
         parser.error("select records and set llm.max_tokens to a positive number")
-    attempts = 0
+    reviews = attempts = 0
     with ExitStack() as stack:
         fh = None
-        completed = kept = 0
+        completed = kept = skipped = 0
         if args.resume:
             try:
                 fh = stack.enter_context(open(out_path, "r+", encoding="utf-8"))
                 lock_output(fh)
-                completed, kept = resume_position(fh, records)
+                completed, kept, skipped = resume_position(fh, records)
                 fh.seek(0, os.SEEK_END)
             except (OSError, ValueError) as exc:
                 parser.error(f"cannot resume {out_path}: {exc}")
@@ -148,32 +155,36 @@ def main() -> int:
         required = 2 * (len(records) - completed)
         if args.max_calls < required:
             parser.error(f"remaining records require --max-calls >= {required}")
-        dropped = completed - kept
+        dropped = completed - kept - skipped
         for record in records[completed:]:
             entry = db_schema(payload, record.db_id)
             ddl = render_ddl(entry)
             prompt = PROMPT.replace("{DATABASE_SCHEMA}", ddl).replace("{QUESTION}", record.question) \
                 .replace("{HINT}", record.hint or "").replace("{GOLD_SQL}", record.gold_sql)
             verdicts = []
+            row = {"qid": record.qid, "db_id": record.db_id, "verdicts": verdicts}
             for index, client in enumerate(clients, 1):
-                try:
-                    vote, count = review(client, prompt, max_tokens, f"reviewer {index}, qid={record.qid}")
-                except ValueError as exc:
-                    log(f"stopped: {exc}. " + ("Retry with --resume." if fh else "Retry without --resume."))
-                    return 2
+                vote, count, reason = review(client, prompt, max_tokens, f"reviewer {index}, qid={record.qid}")
+                reviews += 1
                 attempts += count
+                if vote is None:
+                    row.update(status="skipped", failed_reviewer=index, reason=reason, keep=False)
+                    skipped += 1
+                    log(f"qid={record.qid} skipped: reviewer {index}, {reason} after {count} attempts")
+                    break
                 verdicts.append(vote)
-            keep = any(verdicts)
-            kept += int(keep)
-            dropped += int(not keep)
+            else:
+                row["keep"] = any(verdicts)
+                kept += int(row["keep"])
+                dropped += int(not row["keep"])
+                log(f"  qid={record.qid} verdicts={verdicts} keep={row['keep']}")
             if fh is None:
                 fh = stack.enter_context(open(out_path, "x", encoding="utf-8"))
                 lock_output(fh)
-            fh.write(json.dumps({"qid": record.qid, "db_id": record.db_id,
-                                 "verdicts": verdicts, "keep": keep}, ensure_ascii=False) + "\n")
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
             fh.flush()
-            log(f"  qid={record.qid} verdicts={verdicts} keep={keep}")
-    log(f"kept {kept}, dropped {dropped}, new reviews {required}, attempts {attempts} -> {out_path}")
+    log(f"kept {kept}, dropped {dropped}, skipped {skipped}, "
+        f"new reviews {reviews}, attempts {attempts} -> {out_path}")
     return 0
 
 

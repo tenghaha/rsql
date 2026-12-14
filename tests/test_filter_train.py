@@ -49,22 +49,49 @@ def test_missing_second_key_does_not_use_global_key(monkeypatch):
         filter_train.build_reviewers({})
 
 
-def test_truncated_first_review_leaves_output_available(monkeypatch, tmp_path):
+@pytest.mark.parametrize("failed", [1, 2])
+@pytest.mark.parametrize("reason", ["truncated", "invalid_json", "request_failed"])
+def test_failed_review_skips_only_one_row(monkeypatch, tmp_path, failed, reason, capsys):
+    from scripts._common import filtered_train
     from rsql.llm.client import ChatResult
 
-    def incomplete(**kwargs):
-        return ChatResult(content='{"correct": true}', extra={"finish_reason": "length"})
+    monkeypatch.setattr(filter_train.time, "sleep", lambda _: None)
+    calls = []
 
-    reviewer = SimpleNamespace(chat=incomplete)
-    monkeypatch.setattr(filter_train, "build_reviewers", lambda cfg: [reviewer, reviewer])
-    record = SimpleNamespace(qid=1, db_id="db", question="q", hint="", gold_sql="SELECT 1")
-    monkeypatch.setattr(filter_train, "records_for", lambda *_: [record])
+    def make_client(index):
+        def chat(prompt, **kwargs):
+            calls.append(index)
+            if index == failed and "bad question" in prompt:
+                if reason == "truncated":
+                    return ChatResult(content='{"correct": true}', extra={"finish_reason": "length"})
+                if reason == "request_failed":
+                    return ChatResult(error="HTTP 503")
+                return ChatResult(content="invalid")
+            return ChatResult(content='{"correct": true}')
+        return SimpleNamespace(chat=chat)
+
+    monkeypatch.setattr(filter_train, "build_reviewers", lambda cfg: [make_client(1), make_client(2)])
+    rows = [SimpleNamespace(qid=i, db_id="db", question=q, hint="", gold_sql="SELECT 1")
+            for i, q in enumerate(["bad question", "good question"])]
+    monkeypatch.setattr(filter_train, "records_for", lambda *_: rows)
     monkeypatch.setattr(schema_build, "load_schema_artifact",
                         lambda *_: {"databases": [{"db_id": "db", "tables": []}]})
     out = tmp_path / "reviews.jsonl"
-    monkeypatch.setattr(sys, "argv", ["filter_train.py", "--limit", "1", "--out", str(out)])
-    assert filter_train.main() == 2
-    assert not out.exists()
+    argv = ["filter_train.py", "--limit", "2", "--out", str(out)]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert filter_train.main() == 0
+    assert "kept 1, dropped 0, skipped 1" in capsys.readouterr().out
+    original = out.read_bytes()
+    skipped, good = map(json.loads, out.read_text().splitlines())
+    assert skipped["status"] == "skipped" and skipped["reason"] == reason
+    assert skipped["failed_reviewer"] == failed and skipped["keep"] is False
+    assert skipped["verdicts"] == [True] * (failed - 1)
+    assert good["qid"] == 1 and good["keep"]
+    assert filtered_train(rows, out) == rows[1:]
+    argv.extend(["--resume", "--max-calls", "0"])
+    assert filter_train.main() == 0
+    assert out.read_bytes() == original
+    assert calls == [1] * (failed - 1) + [failed] * 3 + [1, 2]
 
 
 def test_resume_retries_only_truncated_reviewer(monkeypatch, tmp_path):

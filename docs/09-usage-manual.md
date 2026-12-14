@@ -99,7 +99,13 @@ conda run --no-capture-output -n rsql python -u scripts/filter_train.py --split 
 conda run --no-capture-output -n rsql python -u scripts/filter_train.py --split train --resume --max-calls 18856 --out "$FULL/reviews.jsonl" --set "$DATA" --set llm.max_tokens=4096 >> "$FULL/filter_train.log" 2>&1
 ```
 
-`--max-calls` 是本次新增的逻辑评审预算，默认 100，每道未完成题需要 2 次。传输重试、截断和 JSON 重试会产生额外请求。脚本只保存两次判定都完成的题，若中途退出，当前未完成题会重新评审。使用 `--no-capture-output` 和 `python -u` 可实时查看日志，避免错误信息出现在较早的进度行前面。
+`--max-calls` 是本次新增的逻辑评审预算，默认 100，每道未完成题需要 2 次。每位评审首次请求失败后最多重试两次，网络失败、截断和无效 JSON 共用这两次重试。重试会产生额外请求。任一评审连续三次失败后，脚本记录该题并继续下一题。若进程中途退出，尚未落盘的题会重新评审。使用 `--no-capture-output` 和 `python -u` 可实时查看日志，避免错误信息出现在较早的进度行前面。
+
+### 如何核对跳过的题目
+
+清单中的 `status: skipped` 表示生成失败，`failed_reviewer`、`reason` 分别说明失败的评审编号和原因。该行只保留已完成的判定，`keep` 固定为 false。续跑会跳过已记录的失败题，训练也会排除它们。旧版双评审清单仍可使用。
+
+日志分别汇总保留（kept）、双判错（dropped）和生成失败（skipped）。如果连续出现大量 request_failed，请检查 API 额度、网络和密钥，避免继续消耗预算。
 
 ## 故障排查
 
@@ -107,7 +113,7 @@ conda run --no-capture-output -n rsql python -u scripts/filter_train.py --split 
 |---|---|
 | 找不到 conda 或数据 | 回到第 1 节，检查路径和当前终端的环境变量 |
 | 筛选文件已存在 | 继续原任务加 `--resume`，独立实验换目录。不要同时运行两个筛选进程 |
-| 评审截断 | 默认 2,048 tokens，截断或 JSON 无效时仅重试当前评审，依次尝试 4,096 和 8,192。仍失败时停止，已完成的题目保留 |
+| 评审截断 | 默认 2,048 tokens，截断或 JSON 无效时仅重试当前评审，依次尝试 4,096 和 8,192。仍失败则跳过该题，继续下一题 |
 | 链接或奖励报错 | 检查服务地址、余额、模型名和输出预算。DeepSeek 官方接口的 deepseek-flash 默认关闭思考以保留短答案预算 |
 | 清单覆盖不匹配 | 检查题号、数据库和两份判定。试跑要使用相同的 N，正式训练必须提供完整清单 |
 | 预测题数翻倍 | JSONL 采用追加写入。每次运行使用新目录，不复用旧的 base 或 tuned |
