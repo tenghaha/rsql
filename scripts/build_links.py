@@ -31,10 +31,10 @@ def main() -> int:
     if mode in ("llm", "union"):
         client = ChatClient(cfg)
         if not client.available():
-            log(f"!! {client.missing()}: falling back to the heuristic linker")
-            client = None
             if mode == "llm":
-                mode = "heuristic"
+                parser.error(client.missing())
+            log("No LLM configured. Using heuristic + gold for training.")
+            client = None
 
     store = LinkStore(cfg, args.split, mode, tag=(client.model if client else "offline"))
     covered = 0

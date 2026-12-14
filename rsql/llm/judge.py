@@ -89,10 +89,12 @@ class OpenAIJudge(Judge):
         )
         result = self.client.chat(prompt=prompt, temperature=0.0, max_tokens=self.max_tokens)
         self.calls += 1
-        if not result.ok:
+        score = parse_score(result.content, upper=self.upper) if result.ok else None
+        if score is None or result.extra.get("finish_reason") == "length":
             self.failures += 1
-            return None
-        return parse_score(result.content, upper=self.upper)
+            reason = result.error or result.extra.get("finish_reason") or "invalid score"
+            raise RuntimeError(f"LLM judge failed ({reason}). Check API settings and rewards.judge.max_tokens")
+        return score
 
     def stats(self) -> dict:
         return {"judge": self.name, "calls": self.calls, "failures": self.failures,

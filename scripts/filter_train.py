@@ -4,6 +4,7 @@ Drop a sample only when both reviews reject it (paper section 4.1).
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 import json
 import os
 import sys
@@ -54,9 +55,11 @@ def build_reviewers(cfg: dict) -> list[ChatClient]:
 def main() -> int:
     parser = base_parser(__doc__)
     parser.add_argument("--max-calls", type=int, default=100,
-                        help="hard cap on API calls for this invocation")
+                        help="maximum logical reviews (transport retries excluded)")
     parser.set_defaults(split="train")
     args = parser.parse_args()
+    if args.train_filter:
+        parser.error("--train-filter is an input to training, not to filter_train.py")
     if args.split != "train":
         parser.error("filtering requires train")
     cfg = load(args)
@@ -79,9 +82,15 @@ def main() -> int:
         parser.error("insufficient --max-calls for two reviews per question")
     out_path = args.out or os.path.join(cfg["paths"]["artifacts"], "train_filter.jsonl")
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+    max_tokens = int(cfg.get("llm", {}).get("max_tokens", 2048))
     calls = 0
     kept = dropped = 0
-    with open(out_path, "x", encoding="utf-8") as fh:
+    if os.path.exists(out_path):
+        parser.error(f"{out_path} exists. Choose a new --out path")
+    if not records:
+        parser.error("no records selected")
+    with ExitStack() as stack:
+        fh = None
         for record in records:
             entry = db_schema(payload, record.db_id)
             ddl = render_ddl(entry)
@@ -89,17 +98,24 @@ def main() -> int:
                 .replace("{HINT}", record.hint or "").replace("{GOLD_SQL}", record.gold_sql)
             verdicts = []
             for index, client in enumerate(clients, 1):
-                result = client.chat(prompt=prompt, temperature=0.0, max_tokens=200)
+                result = client.chat(prompt=prompt, temperature=0.0, max_tokens=max_tokens)
                 calls += 1
                 parsed = extract_json(result.content or "")
-                if not result.ok or not isinstance(parsed, dict) or type(parsed.get("correct")) is not bool:
-                    raise RuntimeError(f"invalid review from reviewer {index} for qid={record.qid}")
+                if (not result.ok or result.extra.get("finish_reason") == "length"
+                        or not isinstance(parsed, dict) or type(parsed.get("correct")) is not bool):
+                    reason = result.error or ("truncated" if result.extra.get("finish_reason") == "length"
+                                              else "invalid JSON")
+                    parser.error(f"reviewer {index}, qid={record.qid}: {reason}. "
+                                 "Check API settings or increase --set llm.max_tokens=4096")
                 verdicts.append(parsed["correct"])
             keep = any(verdicts)
             kept += int(keep)
             dropped += int(not keep)
+            if fh is None:
+                fh = stack.enter_context(open(out_path, "x", encoding="utf-8"))
             fh.write(json.dumps({"qid": record.qid, "db_id": record.db_id,
                                  "verdicts": verdicts, "keep": keep}, ensure_ascii=False) + "\n")
+            fh.flush()
             log(f"  qid={record.qid} verdicts={verdicts} keep={keep}")
     log(f"kept {kept}, dropped {dropped}, api calls {calls} -> {out_path}")
     return 0

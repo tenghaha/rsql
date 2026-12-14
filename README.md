@@ -8,11 +8,13 @@
 
 **默认处理全部符合条件的记录。** 用 `--dry-run` 进行小样本实跑，仍会写文件，配置 API 时可能产生费用。`--limit N` 优先指定数量。
 
-先按[环境准备](docs/07-environment.md)配置 Linux、CUDA、BIRD 和模型路径。在项目根目录执行以下命令，示例选用物理卡 2。
+先按[环境准备](docs/07-environment.md)配置 Linux、CUDA、BIRD 和模型路径。以下命令用于当前服务器，示例选择物理卡 3。真实 API 筛选、链接与单步训练见[操作手册](docs/09-usage-manual.md)。
 
 ```bash
+cd /home/teng/rsql
+export PATH="$HOME/miniconda3/bin:$PATH"
 nvidia-smi
-conda run -n rsql python scripts/compare.py --gpu 2 --limit 2
+conda run -n rsql python scripts/compare.py --gpu 3 --limit 2
 ```
 
 脚本在 train 上做两步短训练，然后让基座和适配器分别回答相同的 dev 题目。对比 `outputs/compare-*/base/report.md` 和同目录下的 `lora/report.md`。两题只能验证流程，正式实验请按[操作手册](docs/09-usage-manual.md)准备筛选数据与独立评测。

@@ -1,7 +1,7 @@
 # Smoke-scale GRPO: BF16 3B, G=2, short completions, mock judge.
 # Purpose: prove the Algorithm-1 loop runs, not to learn.
 model:
-  max_prompt_tokens: 900
+  max_prompt_tokens: 4608  # retain the full DDL for the first two train examples
 
 rewards:
   judge:

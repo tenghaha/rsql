@@ -52,10 +52,14 @@ def _raw_link(record, db_entry: dict, cfg: dict, mode: str,
     # llm / union
     payload = llm_link(record, db_entry, cfg, client=client)
     if payload is None:
+        if mode == "llm" or (client and client.available()):
+            raise RuntimeError(f"LLM linking failed for qid={record.qid}. Check API and linking.max_tokens")
         payload = heuristic_link(record, db_entry, cfg)
         payload["fallback"] = "heuristic"
     if mode == "union":
+        source = payload["mode"]
         payload = merge_links(payload, gold_link(record, db_entry), mode="union")
+        payload["link_source"] = source
     return payload
 
 
@@ -77,6 +81,10 @@ def link_record(record, db_entry: dict, cfg: dict, client: ChatClient | None = N
                           tag=_tag(cache_mode, client, cfg))
     cached = store.get(record.qid)
     # Older releases could persist union (gold) entries in the heuristic cache.
+    if chosen == "union" and cached:
+        expected = "llm" if client and client.available() else "heuristic"
+        if cached.get("link_source") != expected:
+            cached = None
     if cached is not None and cached.get("mode") == chosen:
         payload = dict(cached)
         payload["cached"] = True

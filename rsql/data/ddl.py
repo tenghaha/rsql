@@ -44,11 +44,14 @@ def format_example_values(samples: list[str], column_type: str) -> str:
     return "`(" + ", ".join(rendered) + ",)`"
 
 
-def _column_line(column: dict, indent: str = "") -> str:
-    parts = [f"{indent}{column['name']} {column['type']}"]
-    if column.get("primary_key"):
-        parts.append("primary key")
-    line = " ".join(parts)
+def _identifier(name: str) -> str:
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+        return name
+    return "`" + name.replace("`", "``") + "`"
+
+
+def _column_line(column: dict, comma: str) -> str:
+    line = f"{_identifier(column['name'])} {column['type']}{comma}"
     comments: list[str] = []
     description = (column.get("description") or "").strip()
     value_description = (column.get("value_description") or "").strip()
@@ -60,26 +63,31 @@ def _column_line(column: dict, indent: str = "") -> str:
     if examples:
         comments.append(f"Example Values: {examples}")
     if comments:
-        line += ", -- " + "; ".join(comments)
-    else:
-        line += ","
+        line += " -- " + "; ".join(" ".join(c.splitlines()) for c in comments)
     return line
 
 
 def render_table(table: dict, include_descriptions: bool = True) -> str:
-    lines = [f"CREATE TABLE {table['name']}", "("]
-    for column in table["columns"]:
+    lines = [f"CREATE TABLE {_identifier(table['name'])}", "("]
+    columns = table["columns"]
+    keys = table.get("primary_key") or [c["name"] for c in columns if c.get("primary_key")]
+    constraints = []
+    if keys:
+        constraints.append("primary key (" + ", ".join(map(_identifier, keys)) + ")")
+    for fk in table.get("foreign_keys") or []:
+        constraints.append(
+            f"foreign key ({_identifier(fk['column'])}) references "
+            f"{_identifier(fk['ref_table'])}({_identifier(fk['ref_column'])})"
+        )
+    for index, column in enumerate(columns):
         entry = dict(column)
         if not include_descriptions:
             entry["description"] = ""
             entry["value_description"] = ""
-        lines.append(_column_line(entry))
-    if table.get("primary_key"):
-        lines.append("primary key (" + ", ".join(table["primary_key"]) + "),")
-    for fk in table.get("foreign_keys") or []:
-        lines.append(
-            f"foreign key ({fk['column']}) references {fk['ref_table']}({fk['ref_column']}),"
-        )
+        comma = "," if constraints or index + 1 < len(columns) else ""
+        lines.append(_column_line(entry, comma))
+    if constraints:
+        lines.append(",\n".join(constraints))
     lines.append(");")
     return "\n".join(lines)
 

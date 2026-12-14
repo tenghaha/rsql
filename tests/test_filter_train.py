@@ -19,6 +19,7 @@ def test_reviews_use_separate_endpoints(monkeypatch, tmp_path, second_model):
     calls = []
 
     def post(self, url, headers, json, timeout):
+        assert json["max_tokens"] == 2048
         calls.append((url, headers["Authorization"], json["model"]))
         content = '{"correct": false}' if len(calls) == 1 else '{"correct": true}'
         return SimpleNamespace(status_code=200, json=lambda: {
@@ -46,3 +47,22 @@ def test_missing_second_key_does_not_use_global_key(monkeypatch):
     monkeypatch.delenv("FILTER_2_API_KEY", raising=False)
     with pytest.raises(ValueError, match="FILTER_2_API_KEY"):
         filter_train.build_reviewers({})
+
+
+def test_truncated_first_review_leaves_output_available(monkeypatch, tmp_path):
+    from rsql.llm.client import ChatResult
+
+    def incomplete(**kwargs):
+        return ChatResult(content='{"correct": true}', extra={"finish_reason": "length"})
+
+    reviewer = SimpleNamespace(chat=incomplete)
+    monkeypatch.setattr(filter_train, "build_reviewers", lambda cfg: [reviewer, reviewer])
+    record = SimpleNamespace(qid=1, db_id="db", question="q", hint="", gold_sql="SELECT 1")
+    monkeypatch.setattr(filter_train, "records_for", lambda *_: [record])
+    monkeypatch.setattr(schema_build, "load_schema_artifact",
+                        lambda *_: {"databases": [{"db_id": "db", "tables": []}]})
+    out = tmp_path / "reviews.jsonl"
+    monkeypatch.setattr(sys, "argv", ["filter_train.py", "--limit", "1", "--out", str(out)])
+    with pytest.raises(SystemExit):
+        filter_train.main()
+    assert not out.exists()

@@ -5,7 +5,7 @@
 artifacts/
 outputs/
 models/
-data/
+/data/
 .plan/
 
 # python

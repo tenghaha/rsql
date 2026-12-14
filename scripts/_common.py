@@ -20,7 +20,7 @@ __all__ = ["base_parser", "load", "records_for", "new_run_dir", "seed_everything
 
 def base_parser(description: str) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=description)
-    parser.add_argument("--train-filter", help="complete train_filter.jsonl from filter_train.py")
+    parser.add_argument("--train-filter", help="full train filter or exact prefix with matching --limit")
     parser.add_argument("--gpu", type=int, choices=range(4), help="single physical GPU index")
     parser.add_argument("--config", default=None, help="experiment YAML (default: configs/base.yaml)")
     parser.add_argument("--split", default="dev", choices=["dev", "minidev", "train"])
@@ -105,7 +105,7 @@ def run_limit(args, cfg):
     return limit
 
 
-def filtered_train(records, path):
+def filtered_train(records, path, *, sample=None):
     decisions = {}
     with open(path, encoding="utf-8") as fh:
         for line in fh:
@@ -117,17 +117,25 @@ def filtered_train(records, path):
                 raise ValueError(f"invalid or duplicate verdict for {key}")
             decisions[key] = row["keep"]
     if set(decisions) != {(r.qid, r.db_id) for r in records}:
-        raise ValueError("filter must cover exactly the entire train split")
+        if sample is None or set(decisions) != {(r.qid, r.db_id) for r in sample}:
+            raise ValueError("filter must exactly cover train or the explicitly limited sample")
+        records = sample
     return [r for r in records if decisions[r.qid, r.db_id]]
 
 
 def records_for(args, cfg: dict):
     all_records = bird.load_questions(args.split, cfg)
+    limit = run_limit(args, cfg)
     if args.train_filter:
         if args.split != "train":
             raise SystemExit("--train-filter requires --split train")
-        all_records = filtered_train(all_records, args.train_filter)
-    limit = run_limit(args, cfg)
+        sample = None
+        if limit is not None and not (args.offset or args.db or args.difficulty):
+            sample = all_records[:limit]
+        try:
+            all_records = filtered_train(all_records, args.train_filter, sample=sample)
+        except (OSError, KeyError, ValueError, TypeError) as exc:
+            raise SystemExit(f"invalid --train-filter {args.train_filter}: {exc}") from exc
     return bird.select_records(all_records, limit=limit, offset=args.offset,
                                db_id=args.db, difficulty=args.difficulty)
 

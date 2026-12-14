@@ -70,7 +70,16 @@ def extract_sql(text: str) -> tuple[str, str, bool]:
     if not text:
         return "", "none", False
     answer_match = _RE_ANSWER.search(text)
-    scope = answer_match.group(1) if answer_match else text
+    if answer_match:
+        scope = answer_match.group(1)
+    else:
+        # A truncated answer must never fall back to SQL-like words in reasoning.
+        opening = re.search(r"<answer>", text, re.IGNORECASE)
+        if opening:
+            scope = text[opening.end():]
+        else:
+            scope = _RE_REASONING.sub("", text)
+            scope = re.split(r"<reasoning>", scope, maxsplit=1, flags=re.IGNORECASE)[0]
     fence = _RE_FENCE.search(scope)
     if fence:
         return fence.group(1).strip(), "answer-tag" if answer_match else "fence", True

@@ -1,62 +1,92 @@
-# 从两题验证到正式对照实验
+# 从限量调试到正式对照实验
 
-先完成[服务器准备](07-environment.md)。下列命令在 Linux 项目根目录执行，用 2 号卡举例。所有输出目录应保持独立。
+以下命令使用 Bash，在同一个终端按顺序执行。首次部署先看[环境准备](07-environment.md)。**第 1 至 4 节仅跑少量样本。第 5 节是独立的全量流程。**
 
-## 运行范围
+## 1. 选择设备和输出目录
 
-| 参数 | 常规入口处理范围 |
-|---|---|
-| 无 | 全部符合筛选条件的记录 |
-| `--dry-run` | 按配置 `run.limit` 试跑，基础配置为 5 条 |
-| `--limit 20` | 前 20 条 |
-| `--dry-run --limit 20` | 前 20 条，试跑最多 200 条 |
-
-试跑会实际执行训练、推理或评测，可能写文件和调用 API。试跑请使用独立输出路径。训练步数、API 预算等限制独立生效。推理和评测分别指定范围。
-
-## 1. 无 API 的快速检查
+先确认物理卡空闲或允许共享，再替换 GPU 编号。每次新实验重新执行本节，记下打印的目录。后续步骤依赖这里的变量。
 
 ```bash
-conda run -n rsql python scripts/compare.py --gpu 2 --limit 2
+cd /home/teng/rsql
+export PATH="$HOME/miniconda3/bin:$PATH"
+export BIRD_ROOT="$PWD/data/BIRD"
+export MODEL_PATH="$PWD/models/Qwen2.5-Coder-3B-Instruct"
+nvidia-smi
+GPU=3
+RUN=$(conda run -n rsql python -c "from pathlib import Path; import tempfile; Path('outputs').mkdir(exist_ok=True); print(tempfile.mkdtemp(prefix='pilot-', dir='outputs'))")
+echo "$RUN"
+ART="paths.artifacts=$RUN/artifacts"
 ```
 
-脚本创建独立目录，训练两题后在 dev 上分别评测基座与适配器。加 `--mock` 仅检查数据、预测和报告。已有适配器时传 `--adapter outputs/grpo01/final` 跳过训练。`--limit` 在这个脚本中控制 dev 题数，不传时默认整个 dev，显式指定时范围为 1 到 200。`--dry-run` 默认取 2 题。
+可选的无 API 检查为 `conda run -n rsql python scripts/compare.py --gpu "$GPU" --limit 2`。它会单独训练两步，再在两道 dev 题上比较基座与适配器。加 `--mock` 仅检查数据、预测和报告。这个入口的 `--limit` 只控制 dev 题数，显式范围为 1 到 200，`--dry-run` 默认取 2 题。
 
-## 2. 准备正式训练数据
+常规入口默认处理所有符合条件的记录。`--dry-run` 按配置 `run.limit` 试跑，基础配置为 5 条，试跑最多 200 条。`--limit N` 优先指定数量。试跑也会写文件和调用 API。推理和评测需要分别传入范围。
 
-以下全量命令仅供远端使用。先确认数据库挂载与 API 预算。双评审对 9,428 道题需要 18,856 次逻辑请求，重试另计。在项目根目录的 `.env` 中分别配置两位评审，变量名见 `.env.example`。
+## 2. 双评审筛选与链接
 
-| 评审 | API 地址 | 密钥 | 模型名 |
+在项目根目录的私有 `.env` 中填好三组变量。API 地址使用兼容 OpenAI 的根路径，客户端自动追加 `/chat/completions`。
+
+| 用途 | API 地址 | 密钥 | 模型 |
 |---|---|---|---|
-| 1 | `FILTER_1_API_BASE` | `FILTER_1_API_KEY` | `FILTER_1_API_MODEL` |
-| 2 | `FILTER_2_API_BASE` | `FILTER_2_API_KEY` | `FILTER_2_API_MODEL` |
+| 筛选 1 | FILTER_1_API_BASE | FILTER_1_API_KEY | FILTER_1_API_MODEL |
+| 筛选 2 | FILTER_2_API_BASE | FILTER_2_API_KEY | FILTER_2_API_MODEL |
+| 链接、奖励 | OPENAI_API_BASE | OPENAI_API_KEY | OPENAI_API_MODEL |
 
-两套配置都要填完整，地址应为兼容 OpenAI 的 API 根路径（例如以 `/v1` 结尾）。可以使用相同的服务和模型，仍会分别请求两次。只有两次均判错才剔除样本。同一模型在零温度下可能给出完全相同的判断。筛选不会借用训练奖励和链接阶段的 `OPENAI_API_*` 配置。
-
-```bash
-conda run -n rsql python scripts/build_schema.py --split train
-conda run -n rsql python scripts/build_schema.py --split dev
-conda run -n rsql python scripts/filter_train.py --split train --limit 2 --max-calls 4 --out artifacts/pilot.jsonl
-conda run -n rsql python scripts/filter_train.py --split train --max-calls 18856 --out artifacts/reviews.jsonl
-```
-
-筛选文件采用独占创建。服务失败时检查已写记录，新任务换输出文件。训练会检查全体题号、数据库和两份判定，再筛选保留题目。不要把试跑文件用于正式训练，也不要用前 8,026 题代替筛选。
-
-## 3. 训练
+两位筛选评审可以使用同一模型，仍会分别请求。只有两次都判错才剔除。筛选会发送问题、提示、DDL 和参考 SQL。链接只发送问题、提示和候选 DDL。奖励评审还会收到参考 SQL 与候选 SQL。
 
 ```bash
-conda run -n rsql python scripts/run_grpo.py --gpu 2 --split train --config configs/grpo_3b_full.yaml --train-filter artifacts/reviews.jsonl --limit 2 --steps 1 --set grpo.grad_accum=2 --out outputs/pilot01
-conda run -n rsql python scripts/run_grpo.py --gpu 2 --split train --config configs/grpo_3b_full.yaml --train-filter artifacts/reviews.jsonl --out outputs/grpo01
+conda run -n rsql python scripts/build_schema.py --split train --limit 2 --set "$ART"
+conda run -n rsql python scripts/build_schema.py --split dev --limit 2 --set "$ART"
+conda run -n rsql python scripts/filter_train.py --split train --limit 2 --max-calls 4 --out "$RUN/pilot.jsonl" --set "$ART"
+conda run -n rsql python scripts/build_links.py --split dev --mode llm --limit 2 --set "$ART"
+conda run -n rsql python scripts/build_links.py --split train --mode union --limit 2 --train-filter "$RUN/pilot.jsonl" --set "$ART"
 ```
 
-先检查短训练的候选和优势，再启动第二条。正式配置还会调用链接器和评审。按 8,026 题、3 轮、每题 6 个候选计算，最多有 144,468 个候选需要判分。执行正确或缓存命中会减少调用。默认评审无调用上限，设置上限后超额会回退到 mock，需记录这一差异。
+检查筛选日志中的 kept。若两题都被剔除，请暂停并核对评审结果。筛选、训练链接和训练用相同的前 N 题清单，`--limit 2` 表示审核原始前两题，实际训练题数可能更少。部分清单不能配合偏移、指定数据库或难度筛选。使用完整清单时先筛选再取 N 条保留记录。
 
-## 4. 同条件评测
+## 3. 用真实奖励训练一步
 
 ```bash
-conda run -n rsql python scripts/run_inference.py --gpu 2 --split dev --link-mode llm --no-rewards --out outputs/base01
-conda run -n rsql python scripts/run_inference.py --gpu 2 --split dev --link-mode llm --no-rewards --adapter outputs/grpo01/final --out outputs/tuned01
-conda run -n rsql python scripts/evaluate.py --split dev --records outputs/base01/predictions.jsonl
-conda run -n rsql python scripts/evaluate.py --split dev --records outputs/tuned01/predictions.jsonl
+conda run -n rsql python scripts/run_grpo.py --gpu "$GPU" --split train --config configs/grpo_3b_full.yaml --train-filter "$RUN/pilot.jsonl" --limit 2 --steps 1 --group-size 2 --set grpo.grad_accum=1 --set model.max_prompt_tokens=4608 --out "$RUN/train" --set "$ART"
 ```
 
-如果有第二张空闲卡，可在训练期间用另一张卡运行基座推理。适配器评测需等训练保存完成。比较两份报告前核对实际题数和链接模式，尤其注意 API 失败时的回退。
+本步骤只更新一次，每组两个候选。检查 `$RUN/train/train_metrics.jsonl` 中的奖励、优势和截断数，并确认存在 `$RUN/train/final/adapter_model.safetensors`。执行正确的候选跳过 API 判分，全部正确时可能不生成评审缓存。
+
+## 4. 同一道 dev 题对照
+
+```bash
+conda run -n rsql python scripts/run_inference.py --gpu "$GPU" --split dev --link-mode llm --limit 1 --no-rewards --out "$RUN/base" --set "$ART"
+conda run -n rsql python scripts/evaluate.py --split dev --limit 1 --records "$RUN/base/predictions.jsonl" --set "$ART"
+conda run -n rsql python scripts/run_inference.py --gpu "$GPU" --split dev --link-mode llm --limit 1 --no-rewards --out "$RUN/tuned" --adapter "$RUN/train/final" --set "$ART"
+conda run -n rsql python scripts/evaluate.py --split dev --limit 1 --records "$RUN/tuned/predictions.jsonl" --set "$ART"
+```
+
+对比 `$RUN/base/report.md` 和 `$RUN/tuned/report.md`。核对 qid、输入和链接模式后再比较 EX。单题仅验证流程。
+
+## 5. 全量实验（单独启动）
+
+**以下命令无数量限制，本次未执行。** 需先完成第 1 节并确认费用与 GPU 配额。筛选 9,428 题需要 18,856 次逻辑请求，网络重试另计。若保留 8,026 题，三轮、每题六个候选共 144,468 个候选，实际调用受执行正确率和缓存影响。正式配置默认不限制奖励评审次数。
+
+```bash
+FULL=$(conda run -n rsql python -c "import tempfile; print(tempfile.mkdtemp(prefix='full-', dir='outputs'))")
+DATA="paths.artifacts=$FULL/artifacts"
+conda run -n rsql python scripts/build_schema.py --split train --set "$DATA"
+conda run -n rsql python scripts/build_schema.py --split dev --set "$DATA"
+conda run -n rsql python scripts/filter_train.py --split train --max-calls 18856 --out "$FULL/reviews.jsonl" --set "$DATA"
+conda run -n rsql python scripts/run_grpo.py --gpu "$GPU" --split train --config configs/grpo_3b_full.yaml --train-filter "$FULL/reviews.jsonl" --out "$FULL/train" --set "$DATA"
+conda run -n rsql python scripts/run_inference.py --gpu "$GPU" --split dev --link-mode llm --no-rewards --out "$FULL/base" --set "$DATA"
+conda run -n rsql python scripts/run_inference.py --gpu "$GPU" --split dev --link-mode llm --no-rewards --adapter "$FULL/train/final" --out "$FULL/tuned" --set "$DATA"
+conda run -n rsql python scripts/evaluate.py --split dev --records "$FULL/base/predictions.jsonl" --set "$DATA"
+conda run -n rsql python scripts/evaluate.py --split dev --records "$FULL/tuned/predictions.jsonl" --set "$DATA"
+```
+
+## 故障排查
+
+| 现象 | 处理 |
+|---|---|
+| 找不到 conda 或数据 | 回到第 1 节，检查路径和当前终端的环境变量 |
+| 筛选文件已存在 | 旧文件可能为空或不完整。换新目录重跑，避免覆盖 |
+| 评审截断 | 筛选默认 2,048 tokens。必要时给筛选命令增加 `--set llm.max_tokens=4096` |
+| 链接或奖励报错 | 检查服务地址、余额、模型名和输出预算。DeepSeek 官方接口的 deepseek-flash 默认关闭思考以保留短答案预算 |
+| 清单覆盖不匹配 | 检查题号、数据库和两份判定。试跑要使用相同的 N，正式训练必须提供完整清单 |
+| 预测题数翻倍 | JSONL 采用追加写入。每次运行使用新目录，不复用旧的 base 或 tuned |

@@ -63,3 +63,19 @@ def test_unknown_columns_do_not_crash(db_entry):
     table["columns"] = table["columns"] + [{"name": "ghost", "type": "TEXT",
                                             "description": "", "samples": []}]
     assert "ghost TEXT" in render_table(table)
+
+
+def test_prompt_ddl_round_trips_special_names():
+    import sqlite3
+
+    table = {"name": "meal data", "primary_key": ["County Name"], "columns": [
+        {"name": "County Name", "type": "TEXT", "primary_key": True},
+        {"name": "Enrollment (K-12)", "type": "REAL", "samples": ["12"]},
+    ]}
+    db = sqlite3.connect(":memory:")
+    try:
+        db.execute(render_table(table))
+        db.execute("SELECT `Enrollment (K-12)` FROM `meal data`")
+        db.execute(render_table({"name": "other", "columns": table["columns"][1:]}))
+    finally:
+        db.close()

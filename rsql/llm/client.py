@@ -11,6 +11,7 @@ import os
 import re
 import time
 from dataclasses import dataclass, field
+from urllib.parse import urlparse
 
 import requests
 
@@ -91,6 +92,10 @@ class ChatClient:
             "max_tokens": int(self.cfg.get("max_tokens", 2048) if max_tokens is None else max_tokens),
         }
         body_extra = extra_body if extra_body is not None else (self.cfg.get("extra_body") or {})
+        # Short structured replies need the token budget for the answer itself.
+        if (urlparse(self.base_url).hostname == "api.deepseek.com"
+                and self.model.lower() == "deepseek-flash"):
+            body["thinking"] = {"type": "disabled"}
         if body_extra:
             body.update(body_extra)
 
@@ -110,7 +115,7 @@ class ChatClient:
                     timeout=timeout,
                 )
                 if response.status_code >= 400:
-                    last_error = f"HTTP {response.status_code}: {response.text[:300]}"
+                    last_error = f"HTTP {response.status_code}"
                     # 4xx (other than rate limit) will not get better by retrying
                     if response.status_code != 429 and response.status_code < 500:
                         break
@@ -123,13 +128,14 @@ class ChatClient:
                     self.completion_tokens += int(usage.get("completion_tokens") or 0)
                     return ChatResult(
                         content=content,
+                        extra={"finish_reason": choice.get("finish_reason")},
                         usage=usage if isinstance(usage, dict) else None,
                         model=data.get("model") or self.model,
                         seconds=time.perf_counter() - started,
                         attempts=attempt,
                     )
             except Exception as exc:  # noqa: BLE001 - transport hiccups are retried
-                last_error = f"{type(exc).__name__}: {exc}"
+                last_error = type(exc).__name__
             if attempt < attempts:
                 time.sleep(2 * attempt)
         return ChatResult(model=self.model, error=last_error, seconds=time.perf_counter() - started,

@@ -63,3 +63,19 @@ def test_bare_sql_statement_is_extracted():
 def test_empty_completion():
     parsed = parse_completion("")
     assert parsed.sql == "" and not parsed.format_ok
+
+
+def test_incomplete_answer_cannot_extract_words_from_reasoning():
+    text = "<reasoning>Join with the first table.</reasoning><answer>\n```sql\nSELECT x FROM"
+    parsed = parse_completion(text)
+    assert parsed.sql == "SELECT x FROM"
+    assert not parsed.format_ok
+
+
+def test_unfinished_reasoning_is_not_a_query():
+    assert not parse_completion("<reasoning>Start with the candidate; SELECT 1").sql
+
+
+def test_sql_after_reasoning_without_answer_tags():
+    text = "<reasoning>Think with care.</reasoning>\nSELECT 2;"
+    assert parse_completion(text).sql == "SELECT 2"

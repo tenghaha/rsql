@@ -5,9 +5,8 @@ Two-stage to keep tokens (and failure modes) small:
 1. ``heuristic`` picks a shortlist of at most ``shortlist_factor * max_tables`` tables;
 2. the model sees only that shortlist's DDL and returns a JSON table/column selection.
 
-Anything the model invents is dropped (:func:`restrict_to_schema`); if the answer is empty
-or unparsable the caller falls back to the heuristic payload, so this mode can never make
-the pipeline worse than offline linking -- only better.
+Unknown schema items are removed. A failed request or an invalid response
+returns None so the caller can report a failed link.
 """
 
 from __future__ import annotations
@@ -49,7 +48,7 @@ def llm_link(record, db_entry: dict, cfg: dict, client: ChatClient | None = None
         HINT=getattr(record, "hint", "") or "",
     )
     result = client.chat(prompt=prompt, temperature=0.0, max_tokens=max_tokens)
-    if not result.ok:
+    if not result.ok or result.extra.get("finish_reason") == "length":
         return None
     payload = extract_json(result.content)
     if not isinstance(payload, dict):
