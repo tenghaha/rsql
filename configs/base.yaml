@@ -164,5 +164,4 @@ inference:
 
 run:
   seed: 42
-  limit: 5
-  allow_full: false
+  limit: 5  # sample size for --dry-run only

@@ -16,9 +16,28 @@ def test_gpu_and_limits(monkeypatch):
     args = base_parser("").parse_args(["--gpu", "2", "--config", "configs/grpo_3b_full.yaml"])
     cfg = load(args)
     assert os.environ["CUDA_VISIBLE_DEVICES"] == "2"
-    assert run_limit(args, cfg) == 5
-    args.allow_full = True
     assert run_limit(args, cfg) is None
+    assert cfg["run"]["effective_limit"] is None
+
+
+@pytest.mark.parametrize("options,expected", [
+    (["--dry-run"], 5),
+    (["--dry-run", "--config", "configs/grpo_3b_smoke.yaml"], 4),
+    (["--limit", "3"], 3),
+    (["--dry-run", "--limit", "7"], 7),
+    (["--limit", "300"], 300),
+])
+def test_run_scope(options, expected):
+    args = base_parser("").parse_args(options)
+    cfg = load(args)
+    assert run_limit(args, cfg) == cfg["run"]["effective_limit"] == expected
+
+
+@pytest.mark.parametrize("options", [["--limit", "0"], ["--limit", "-1"],
+                                      ["--dry-run", "--limit", "201"]])
+def test_invalid_scope(options):
+    with pytest.raises(SystemExit):
+        load(base_parser("").parse_args(options))
 
 
 def test_union_cache_isolation(cfg, first_record, db_entry):

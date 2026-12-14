@@ -24,12 +24,12 @@ def base_parser(description: str) -> argparse.ArgumentParser:
     parser.add_argument("--gpu", type=int, choices=range(4), help="single physical GPU index")
     parser.add_argument("--config", default=None, help="experiment YAML (default: configs/base.yaml)")
     parser.add_argument("--split", default="dev", choices=["dev", "minidev", "train"])
-    parser.add_argument("--limit", type=int, default=None, help="max questions (required unless --allow-full)")
+    parser.add_argument("--limit", type=int, default=None, help="max questions, overrides --dry-run sample size")
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--db", default=None, help="restrict to one database id")
     parser.add_argument("--difficulty", default=None, help="simple | moderate | challenging")
-    parser.add_argument("--allow-full", action="store_true",
-                        help="allow full split when --limit is omitted")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="run a real sample using run.limit (default 5), including writes and API calls")
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--tag", default="", help="suffix for the run directory name")
     parser.add_argument("--out", default=None, help="explicit output directory")
@@ -89,18 +89,19 @@ def load(args) -> dict:
         set_dotted(overrides, "run.seed", args.seed)
     cfg = load_config(args.config, overrides=overrides)
     cfg["run"]["gpu"] = os.environ.get("CUDA_VISIBLE_DEVICES")
-    if getattr(args, "allow_full", False):
-        cfg.setdefault("run", {})["allow_full"] = True
+    cfg["run"]["dry_run"] = args.dry_run
+    cfg["run"]["effective_limit"] = run_limit(args, cfg)
     return cfg
 
 
 def run_limit(args, cfg):
     limit = args.limit
-    if limit is None and not args.allow_full:
+    if limit is None and args.dry_run:
         limit = int(cfg["run"]["limit"])
     if limit is not None and limit <= 0:
         raise SystemExit("--limit must be positive")
-    bird.guard_full(limit, args.allow_full)
+    if args.dry_run and limit > 200:
+        raise SystemExit("--dry-run supports up to 200 examples")
     return limit
 
 

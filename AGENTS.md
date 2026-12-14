@@ -14,7 +14,7 @@
    `docs/02-method.md` / `docs/03-rewards.md` / `docs/05-training.md`，并跑 `pytest -m "not gpu and not net"`。
 
 4. 验证纪律：本机只有一张 8GB 消费级显卡（实测空闲约 5GB），**禁止全量训练、全量推理、
-   全量评测**。所有入口默认限量；放开全量需显式 `--allow-full`。默认只跑单条或少量样例。
+   全量评测**。远端入口默认全量。本机须用 `--dry-run` 或 `--limit N` 只跑单条或少量样例。
 
 5. 密钥：只从环境变量或 `.env` 读取，不写入配置、日志、报告或提交。
 

@@ -1,4 +1,4 @@
-# A100 BF16 LoRA, Appendix A.1 schedule. Explicit --allow-full required.
+# A100 BF16 LoRA, Appendix A.1 schedule.
 rewards:
   judge:
     provider: openai          # RLAIF needs a real judge

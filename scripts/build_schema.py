@@ -2,7 +2,7 @@
 
 ``--limit N`` here means "the databases used by the first N questions of the split", which is
 what a smoke run actually needs; a partial build **merges** into the existing artefact, so a
-2-database smoke can never shrink a full 11-database build. With ``--allow-full`` and no limit the artefact is
+2-database smoke can never shrink a full 11-database build. Without a limit or ``--dry-run`` the artefact is
 rebuilt from scratch.
 """
 

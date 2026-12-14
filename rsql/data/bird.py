@@ -14,13 +14,7 @@ __all__ = [
     "load_tables_json",
     "db_path",
     "select_records",
-    "guard_full",
 ]
-
-_DEFAULT_LIMIT = 5
-#: largest run that is allowed without an explicit ``--allow-full``
-_MAX_UNGUARDED = 200
-
 
 @dataclass
 class Record:
@@ -113,23 +107,3 @@ def select_records(
     if limit is not None and limit >= 0:
         subset = subset[:limit]
     return subset
-
-
-def guard_full(limit: int | None, allow_full: bool, what: str = "run") -> None:
-    """Refuse unbounded runs unless the caller opted in explicitly.
-
-    This is the hard gate behind the project rule "no full training / inference /
-    evaluation on this machine".
-    """
-    if allow_full:
-        return
-    if limit is None or limit <= 0:
-        raise SystemExit(
-            f"refusing to {what} without a limit: pass --limit N "
-            "or --allow-full"
-        )
-    if limit > _MAX_UNGUARDED:
-        raise SystemExit(
-            f"refusing to {what} {limit} examples without --allow-full "
-            f"(unguarded ceiling is {_MAX_UNGUARDED})"
-        )
