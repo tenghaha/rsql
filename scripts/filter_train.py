@@ -1,14 +1,5 @@
-"""Filter the BIRD train split the way section 4.1 describes (9,428 -> 8,026).
-
-The paper drops samples flagged as incorrect by *both* Gemini-2.0-flash and GPT-4o. This
-script implements the shape of that step with whatever OpenAI-compatible models the ``.env``
-exposes (two model names, two independent calls) and caches every verdict. Run it with
-``--limit`` for a sanity check; the full pass is a long API job and is not part of the local
-validation.
-
-Verdict protocol: for each question the judge sees the gold SQL and answers
-``{"correct": true|false, "reason": "..."}``. A sample is dropped only when both models say
-``false`` -- the paper's conjunction, which is deliberately conservative.
+"""Review BIRD train samples twice using FILTER_1_API_* and FILTER_2_API_*.
+Drop a sample only when both reviews reject it (paper section 4.1).
 """
 
 from __future__ import annotations
@@ -42,10 +33,26 @@ condition, wrong aggregation, or it cannot answer the question at all).
 Respond with JSON only: {"correct": true, "reason": "..."}"""
 
 
+def build_reviewers(cfg: dict) -> list[ChatClient]:
+    clients = []
+    for index in (1, 2):
+        prefix = f"FILTER_{index}_API_"
+        settings = {
+            **cfg.get("llm", {}),
+            "api_key_env": prefix + "KEY",
+            "base_url_env": prefix + "BASE",
+            "model_env": prefix + "MODEL",
+        }
+        client = ChatClient({"llm": settings})
+        missing = client.missing()
+        if missing:
+            raise ValueError(missing)
+        clients.append(client)
+    return clients
+
+
 def main() -> int:
     parser = base_parser(__doc__)
-    parser.add_argument("--models", default=None,
-                        help="comma separated model names, two distinct reviewers")
     parser.add_argument("--max-calls", type=int, default=100,
                         help="hard cap on API calls for this invocation")
     parser.set_defaults(split="train")
@@ -57,17 +64,13 @@ def main() -> int:
     from rsql.data.schema_build import db_schema, load_schema_artifact
     from rsql.data.ddl import render_ddl
 
-    models = [m.strip() for m in (args.models or "").split(",") if m.strip()]
-    if len(set(models)) != 2 or len(models) != 2:
-        parser.error("--models requires two distinct model names")
-    clients = []
-    for name in models:
-        client = ChatClient(cfg)
-        client.model = name
-        clients.append(client)
+    try:
+        clients = build_reviewers(cfg)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     records = records_for(args, cfg)
-    payload = load_schema_artifact("train", cfg) or load_schema_artifact(args.split, cfg) or {}
+    payload = load_schema_artifact("train", cfg)
     if not payload:
         log("!! no schema artefact; run scripts/build_schema.py --split train")
         return 2
@@ -85,14 +88,14 @@ def main() -> int:
             prompt = PROMPT.replace("{DATABASE_SCHEMA}", ddl).replace("{QUESTION}", record.question) \
                 .replace("{HINT}", record.hint or "").replace("{GOLD_SQL}", record.gold_sql)
             verdicts = []
-            for client in clients:
+            for index, client in enumerate(clients, 1):
                 result = client.chat(prompt=prompt, temperature=0.0, max_tokens=200)
                 calls += 1
                 parsed = extract_json(result.content or "")
                 if not result.ok or not isinstance(parsed, dict) or type(parsed.get("correct")) is not bool:
-                    raise RuntimeError(f"invalid review for qid={record.qid}")
+                    raise RuntimeError(f"invalid review from reviewer {index} for qid={record.qid}")
                 verdicts.append(parsed["correct"])
-            keep = any(verdicts) if verdicts else True
+            keep = any(verdicts)
             kept += int(keep)
             dropped += int(not keep)
             fh.write(json.dumps({"qid": record.qid, "db_id": record.db_id,

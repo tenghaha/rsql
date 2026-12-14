@@ -33,3 +33,5 @@ conda run -n rsql python -m pytest -m "not gpu and not net"
 正式训练及 LLM 链接需要 `OPENAI_API_KEY`、`OPENAI_API_BASE`、`OPENAI_API_MODEL`。仅通过环境变量或权限为 600 的 `.env` 配置。服务需要兼容 chat/completions。链接会发送问题和数据库描述，评审会发送参考 SQL 和候选 SQL，运行前确认数据授权、服务地址与费用。
 
 旧版 Windows 验证使用从 torch121 整目录复制的 rsql 环境，因自动依赖解析曾替换 CUDA torch，项目保留安装时指定 `--no-deps` 的约束。
+
+训练集筛选另用两套独立配置，见[双评审设置](09-usage-manual.md#2-准备正式训练数据)。

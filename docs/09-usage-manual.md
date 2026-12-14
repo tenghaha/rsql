@@ -23,13 +23,20 @@ conda run -n rsql python scripts/compare.py --gpu 2 --limit 2
 
 ## 2. 准备正式训练数据
 
-以下全量命令仅供远端使用。先确认数据库挂载与 API 预算。双评审对 9,428 道题需要 18,856 次逻辑请求，重试另计。两种模型必须可从同一服务访问。以下模型名仅作示例。
+以下全量命令仅供远端使用。先确认数据库挂载与 API 预算。双评审对 9,428 道题需要 18,856 次逻辑请求，重试另计。在项目根目录的 `.env` 中分别配置两位评审，变量名见 `.env.example`。
+
+| 评审 | API 地址 | 密钥 | 模型名 |
+|---|---|---|---|
+| 1 | `FILTER_1_API_BASE` | `FILTER_1_API_KEY` | `FILTER_1_API_MODEL` |
+| 2 | `FILTER_2_API_BASE` | `FILTER_2_API_KEY` | `FILTER_2_API_MODEL` |
+
+两套配置都要填完整，地址应为兼容 OpenAI 的 API 根路径（例如以 `/v1` 结尾）。可以使用相同的服务和模型，仍会分别请求两次。只有两次均判错才剔除样本。同一模型在零温度下可能给出完全相同的判断。筛选不会借用训练奖励和链接阶段的 `OPENAI_API_*` 配置。
 
 ```bash
 conda run -n rsql python scripts/build_schema.py --split train
 conda run -n rsql python scripts/build_schema.py --split dev
-conda run -n rsql python scripts/filter_train.py --split train --models gemini-2.0-flash,gpt-4o --limit 2 --max-calls 4 --out artifacts/pilot.jsonl
-conda run -n rsql python scripts/filter_train.py --split train --models gemini-2.0-flash,gpt-4o --max-calls 18856 --out artifacts/reviews.jsonl
+conda run -n rsql python scripts/filter_train.py --split train --limit 2 --max-calls 4 --out artifacts/pilot.jsonl
+conda run -n rsql python scripts/filter_train.py --split train --max-calls 18856 --out artifacts/reviews.jsonl
 ```
 
 筛选文件采用独占创建。服务失败时检查已写记录，新任务换输出文件。训练会检查全体题号、数据库和两份判定，再筛选保留题目。不要把试跑文件用于正式训练，也不要用前 8,026 题代替筛选。
