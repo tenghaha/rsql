@@ -63,6 +63,61 @@ def test_truncated_first_review_leaves_output_available(monkeypatch, tmp_path):
                         lambda *_: {"databases": [{"db_id": "db", "tables": []}]})
     out = tmp_path / "reviews.jsonl"
     monkeypatch.setattr(sys, "argv", ["filter_train.py", "--limit", "1", "--out", str(out)])
+    assert filter_train.main() == 2
+    assert not out.exists()
+
+
+def test_resume_retries_only_truncated_reviewer(monkeypatch, tmp_path):
+    from rsql.llm.client import ChatResult
+
+    calls = []
+
+    def first(**kwargs):
+        calls.append((1, kwargs["max_tokens"]))
+        return ChatResult(content='{"correct": false}')
+
+    def second(**kwargs):
+        calls.append((2, kwargs["max_tokens"]))
+        if kwargs["max_tokens"] < 8192:
+            return ChatResult(content='{"correct": false}', extra={"finish_reason": "length"})
+        return ChatResult(content='{"correct": true}')
+
+    clients = [SimpleNamespace(chat=first), SimpleNamespace(chat=second)]
+    monkeypatch.setattr(filter_train, "build_reviewers", lambda cfg: clients)
+    rows = [SimpleNamespace(qid=q, db_id="db", question="q", hint="", gold_sql="SELECT 1")
+            for q in (10, 11)]
+    monkeypatch.setattr(filter_train, "records_for", lambda *_: rows)
+    monkeypatch.setattr(schema_build, "load_schema_artifact",
+                        lambda *_: {"databases": [{"db_id": "db", "tables": []}]})
+    out = tmp_path / "reviews.jsonl"
+    out.write_text(json.dumps(dict(qid=10, db_id="db", verdicts=[False, False], keep=False)) + "\n")
+    prefix = out.read_bytes()
+    argv = ["filter_train.py", "--resume", "--limit", "2", "--out", str(out), "--max-calls", "1"]
+    monkeypatch.setattr(sys, "argv", argv)
     with pytest.raises(SystemExit):
         filter_train.main()
-    assert not out.exists()
+    assert not calls and out.read_bytes() == prefix
+    argv[-1] = "2"
+    assert filter_train.main() == 0
+    assert out.read_bytes().startswith(prefix)
+    data = [json.loads(line) for line in out.read_text().splitlines()]
+    assert [r["qid"] for r in data] == [10, 11]
+    assert data[1]["keep"] and data[1]["verdicts"] == [False, True]
+    argv[-1] = "0"
+    assert filter_train.main() == 0
+    assert calls == [(1, 2048), (2, 2048), (2, 4096), (2, 8192)]
+
+
+@pytest.mark.parametrize("bad", ["wrong_id", "inconsistent", "duplicate", "partial", "no_newline"])
+def test_resume_rejects_bad_prefix(bad):
+    from io import StringIO
+
+    row = dict(qid=0, db_id="db", verdicts=[True, False], keep=True)
+    if bad == "wrong_id":
+        row["qid"] = 1
+    if bad == "inconsistent":
+        row["keep"] = False
+    line = json.dumps(row) + "\n"
+    text = {"duplicate": line * 2, "partial": line + "{", "no_newline": line.strip()}.get(bad, line)
+    with pytest.raises(ValueError):
+        filter_train.resume_position(StringIO(text), [SimpleNamespace(qid=i, db_id="db") for i in (0, 1)])

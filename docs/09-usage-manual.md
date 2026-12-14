@@ -80,13 +80,34 @@ conda run -n rsql python scripts/evaluate.py --split dev --records "$FULL/base/p
 conda run -n rsql python scripts/evaluate.py --split dev --records "$FULL/tuned/predictions.jsonl" --set "$DATA"
 ```
 
+## 中断后续跑筛选
+
+确认上一个进程已退出，`FULL` 指向原目录。重新登录后需恢复第 1 节的 PATH、BIRD_ROOT 和 MODEL_PATH，手动将 FULL 设置为原实验目录，不要重新生成 FULL。保持相同数据、排序、评审和筛选条件。
+
+先核对已有记录。下面假设已完成 20 条，`--max-calls 0` 禁止新增逻辑评审。
+
+```bash
+DATA="paths.artifacts=$FULL/artifacts"
+conda run --no-capture-output -n rsql python -u scripts/filter_train.py --split train --resume --limit 20 --max-calls 0 --out "$FULL/reviews.jsonl" --set "$DATA"
+```
+
+`--limit N` 指包含已有记录在内的目标总题数。仅补下一题时，改为 `--limit 21 --max-calls 2`。脚本校验原清单与所选题目的顺序、题号、数据库和两份判定。若尾行损坏、重复或错位，脚本停止，不会覆盖文件。首题失败且未创建文件时去掉 `--resume`。
+
+如决定恢复**全部剩余题目**，去掉限量，使用以下命令。日志追加写入，避免覆盖旧记录。
+
+```bash
+conda run --no-capture-output -n rsql python -u scripts/filter_train.py --split train --resume --max-calls 18856 --out "$FULL/reviews.jsonl" --set "$DATA" --set llm.max_tokens=4096 >> "$FULL/filter_train.log" 2>&1
+```
+
+`--max-calls` 是本次新增的逻辑评审预算，默认 100，每道未完成题需要 2 次。传输重试、截断和 JSON 重试会产生额外请求。脚本只保存两次判定都完成的题，若中途退出，当前未完成题会重新评审。使用 `--no-capture-output` 和 `python -u` 可实时查看日志，避免错误信息出现在较早的进度行前面。
+
 ## 故障排查
 
 | 现象 | 处理 |
 |---|---|
 | 找不到 conda 或数据 | 回到第 1 节，检查路径和当前终端的环境变量 |
-| 筛选文件已存在 | 旧文件可能为空或不完整。换新目录重跑，避免覆盖 |
-| 评审截断 | 筛选默认 2,048 tokens。必要时给筛选命令增加 `--set llm.max_tokens=4096` |
+| 筛选文件已存在 | 继续原任务加 `--resume`，独立实验换目录。不要同时运行两个筛选进程 |
+| 评审截断 | 默认 2,048 tokens，截断或 JSON 无效时仅重试当前评审，依次尝试 4,096 和 8,192。仍失败时停止，已完成的题目保留 |
 | 链接或奖励报错 | 检查服务地址、余额、模型名和输出预算。DeepSeek 官方接口的 deepseek-flash 默认关闭思考以保留短答案预算 |
 | 清单覆盖不匹配 | 检查题号、数据库和两份判定。试跑要使用相同的 N，正式训练必须提供完整清单 |
 | 预测题数翻倍 | JSONL 采用追加写入。每次运行使用新目录，不复用旧的 base 或 tuned |
